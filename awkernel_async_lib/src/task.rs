@@ -39,6 +39,15 @@ use alloc::vec::Vec;
 #[cfg(not(feature = "no_preempt"))]
 pub use preempt::{preemption, thread::deallocate_thread_pool, voluntary_preemption};
 
+/// Preemption is disabled by `no_preempt`, so the preemption IRQ does nothing.
+/// The kernel registers this as the handler of the preemption IRQ.
+#[cfg(feature = "no_preempt")]
+pub fn preemption() {}
+
+/// Preemption is disabled by `no_preempt`, so this does nothing.
+#[cfg(feature = "no_preempt")]
+pub fn voluntary_preemption() {}
+
 #[cfg(not(feature = "no_preempt"))]
 use preempt::thread::PtrWorkerThreadContext;
 
@@ -1471,7 +1480,7 @@ fn arm_time_quantum(task: &Task) {
 /// This function must be called from worker threads.
 /// So, do not call this function in application code.
 pub unsafe fn run() {
-    #[cfg(not(feature = "std"))]
+    #[cfg(not(feature = "no_preempt"))]
     preempt::init();
 
     run_main();

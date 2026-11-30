@@ -22,6 +22,11 @@ done
 
 AWKERNEL_NUM_MAX_CPU=1 cargo clippy_armv8m -- --deny warnings
 
+# Without preemption.
+cargo clippy_x86 --features no_preempt -- --deny warnings
+cargo clippy_aarch64_virt --features no_preempt -- --deny warnings
+AWKERNEL_NUM_MAX_CPU=1 cargo clippy_armv8m --features no_preempt -- --deny warnings
+
 make udeps
 
 RUSTFLAGS="-D warnings" make test

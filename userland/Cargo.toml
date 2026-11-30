@@ -105,6 +105,7 @@ optional = true
 [features]
 default = []
 perf = ["awkernel/perf", "awkernel_services/perf"]
+no_preempt = ["awkernel/no_preempt"]
 
 # Kernel configuration (forwarded to the `awkernel` kernel crate)
 x86 = ["awkernel/x86"]

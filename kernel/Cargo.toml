@@ -76,6 +76,8 @@ default = ["x86"]
 heap-tlsf = ["awkernel_lib/heap-tlsf"]
 heap-wf-alloc = ["awkernel_lib/heap-wf-alloc"]
 perf = ["awkernel_async_lib/perf"]
+# Disable preemption: tasks are switched only when they yield.
+no_preempt = ["awkernel_async_lib/no_preempt"]
 period-index-propagation = [
     "perf",
     "awkernel_async_lib/period-index-propagation",

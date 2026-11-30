@@ -72,6 +72,9 @@ run_case() {
 # Boot up to the shell (timer, time keeper, and sleep).
 run_case boot "" "Start [Awkernel] shell." 1 30
 
+# Without preemption: DAG (pubsub) and sleep.
+run_case dag_no_preempt "no_preempt,test_dag" "value=13 in reactor_node4" 1 60
+
 # The PrioritizedRR quantum is armed when a task is dispatched without an
 # enqueue (tickless time keeper on a single CPU).
 run_case rr_dispatch_quantum test_rr_dispatch_quantum "test_rr_dispatch_quantum: [OK]" 1 30
