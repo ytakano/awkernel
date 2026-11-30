@@ -14,11 +14,18 @@ make check_x86_64
 make check_riscv32
 make check_riscv64
 make check_std
+make check_armv8m
 
 for t in aarch64_virt raspi raspi5 x86 rv32 rv64 std rd_gen_to_dags; do
     cargo "clippy_$t" -- --deny warnings
 done
 
+AWKERNEL_NUM_MAX_CPU=1 cargo clippy_armv8m -- --deny warnings
+
 make udeps
 
 RUSTFLAGS="-D warnings" make test
+
+# Per-CPU arrays are sized by NUM_MAX_CPU at compile time.
+AWKERNEL_NUM_MAX_CPU=1 RUSTFLAGS="-D warnings" cargo test_awkernel_lib
+AWKERNEL_NUM_MAX_CPU=1 RUSTFLAGS="-D warnings" cargo test_awkernel_async_lib

@@ -313,6 +313,35 @@ $ make qemu-riscv32
 
 ---
 
+## Arm Cortex-M55 (Arm MPS3 AN547, Qemu)
+
+Awkernel runs on a single CPU in the Secure state.
+Panics abort, because there is no unwinder for ARM EHABI yet.
+
+### Compile
+
+Release build (recommended).
+
+```text
+$ make armv8m RELEASE=1
+```
+
+Debug build.
+
+```text
+$ make armv8m
+```
+
+### Boot
+
+```text
+$ make qemu-mps3-an547 RELEASE=1
+```
+
+To debug, `make debug-mps3-an547` waits for gdb on port 1234.
+
+---
+
 ## Linux / macOS
 
 ### Compile
@@ -341,6 +370,29 @@ Release build.
 
 ```text
 $ make run-std RELEASE=1
+```
+
+To run on a single CPU, set the number of CPUs by `AWKERNEL_NUM_CPU`.
+
+```text
+$ AWKERNEL_NUM_CPU=1 make run-std
+```
+
+---
+
+## Number of CPUs
+
+Awkernel runs on one or more CPUs. With two or more CPUs, CPU 0 is the
+primary core dedicated to time keeping, and tasks run on the other CPUs.
+With a single CPU (e.g. `-smp 1` of Qemu), CPU 0 is both the primary core
+and the only worker, and time keeping is driven by the timer interrupt.
+
+Per-CPU data structures are statically allocated for up to `NUM_MAX_CPU`
+CPUs, which is 512 by default. It can be changed at compile time by the
+`AWKERNEL_NUM_MAX_CPU` environment variable, e.g.
+
+```text
+$ AWKERNEL_NUM_MAX_CPU=16 make x86_64 RELEASE=1
 ```
 
 ## Qemu Monitor
