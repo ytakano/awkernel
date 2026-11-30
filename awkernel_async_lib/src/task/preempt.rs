@@ -239,6 +239,15 @@ unsafe fn do_preemption() {
         } else {
             // failed to create thread.
             log::warn!("failed to create a worker thread.");
+
+            // The current task continues to run.
+            set_current_task(cpu_id, current_task_id);
+            {
+                let mut node = MCSNode::new();
+                let mut task_info = current_task.info.lock(&mut node);
+                task_info.update_last_executed();
+            }
+
             next.enqueue();
             return;
         };
