@@ -37,3 +37,8 @@ jobs:
 
       - name: Check
         run: scripts/ci.sh
+
+      - name: Install QEMU for Arm
+        run: sudo apt-get update && sudo apt-get install -y qemu-system-arm
+      - name: QEMU smoke tests (Cortex-M55, mps3-an547)
+        run: scripts/qemu_smoke_armv8m.sh

@@ -340,6 +340,15 @@ $ make qemu-mps3-an547 RELEASE=1
 
 To debug, `make debug-mps3-an547` waits for gdb on port 1234.
 
+### Smoke Tests
+
+The following script boots the kernel and some test applications on Qemu and checks their logs.
+CI runs it, too.
+
+```text
+$ scripts/qemu_smoke_armv8m.sh
+```
+
 ---
 
 ## Linux / macOS
