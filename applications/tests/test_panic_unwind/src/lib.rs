@@ -3,7 +3,8 @@
 //! 1. `catch_unwind` runs the drops of all the frames (cleanups and
 //!    `_Unwind_Resume`), and returns the payload.
 //! 2. The callee-saved floating-point registers are restored at the
-//!    landing pad.
+//!    landing pad, and a task that catches a panic by itself is not
+//!    regarded as panicked.
 //! 3. A panic in a task makes only the task panicked.
 //! 4. A panic in an interrupt handler is caught by the interrupt dispatcher.
 //! 5. A panic in a task that has been preempted (running on another thread)
@@ -53,6 +54,7 @@ pub async fn run() {
 
     test_drops();
     test_fp_registers();
+    test_caught_in_task();
     test_task_panic().await;
     test_irq_panic().await;
     test_preempted_task_panic().await;
@@ -155,6 +157,22 @@ fn is_panicked(task_id: u32) -> bool {
     })
 }
 
+/// A task that catches a panic by itself is not regarded as panicked, and
+/// keeps its scheduler type.
+fn test_caught_in_task() {
+    let Some(me) = task::get_current_task(awkernel_lib::cpu::cpu_id()) else {
+        result("caught in task", false);
+        return;
+    };
+
+    let ok = task::get_task(me).is_some_and(|task| {
+        let mut node = awkernel_lib::sync::mutex::MCSNode::new();
+        let info = task.info.lock(&mut node);
+        !info.panicked() && !matches!(info.get_scheduler_type(), SchedulerType::Panicked)
+    });
+    result("caught in task", ok);
+}
+
 /// 3. A panic in a task.
 async fn test_task_panic() {
     DROPPED.store(0, Ordering::Relaxed);
@@ -225,19 +243,14 @@ async fn test_preempted_task_panic() {
     STOP.store(false, Ordering::Relaxed);
 
     // Busy tasks that rotate with the panicking task, one per worker CPU.
-    //
-    // They finish by themselves after a while. While they run, a
-    // higher-priority task may not preempt them after the other RR task has
-    // panicked, which is a known issue of the scheduler (see
-    // plan/cortex_m55.md §8).
+    // They never yield, so this task must preempt them to stop them.
     let num_workers = awkernel_lib::cpu::num_cpu()
         - awkernel_lib::cpu::first_worker(awkernel_lib::cpu::num_cpu());
     for _ in 0..num_workers {
         task::spawn(
             "busy".into(),
             async {
-                let start = uptime();
-                while !STOP.load(Ordering::Relaxed) && uptime() - start < 500_000 {
+                while !STOP.load(Ordering::Relaxed) {
                     core::hint::spin_loop();
                 }
                 TaskResult::Ok(())

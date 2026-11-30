@@ -3,7 +3,7 @@ use alloc::{
     borrow::Cow,
     collections::{btree_map::Entry, BTreeMap},
 };
-use core::sync::atomic::{AtomicPtr, AtomicU16, Ordering};
+use core::sync::atomic::{AtomicPtr, AtomicU16, AtomicU32, Ordering};
 
 #[cfg(not(feature = "std"))]
 use alloc::boxed::Box;
@@ -96,6 +96,38 @@ static WAKEUP_IRQ: AtomicU16 = AtomicU16::new(!0);
 static WAKEUP_FN: AtomicPtr<()> = AtomicPtr::new(empty as *mut ());
 
 fn empty() {}
+
+/// The nesting depth of the interrupt handlers running on each CPU.
+static HANDLER_DEPTH: [AtomicU32; crate::cpu::NUM_MAX_CPU] =
+    [const { AtomicU32::new(0) }; crate::cpu::NUM_MAX_CPU];
+
+/// Return `true` if an interrupt handler is running on this CPU.
+///
+/// A panic in an interrupt handler is caught by the interrupt dispatcher.
+/// The task running on the CPU was only interrupted, so it must not be
+/// regarded as panicked.
+pub fn is_handling_irq() -> bool {
+    HANDLER_DEPTH[crate::cpu::cpu_id()].load(Ordering::Relaxed) > 0
+}
+
+/// Marks that an interrupt handler is running on this CPU while it exists.
+#[allow(dead_code)]
+struct HandlerScope(usize);
+
+impl HandlerScope {
+    #[allow(dead_code)]
+    fn new() -> Self {
+        let cpu_id = crate::cpu::cpu_id();
+        HANDLER_DEPTH[cpu_id].fetch_add(1, Ordering::Relaxed);
+        Self(cpu_id)
+    }
+}
+
+impl Drop for HandlerScope {
+    fn drop(&mut self) {
+        HANDLER_DEPTH[self.0].fetch_sub(1, Ordering::Relaxed);
+    }
+}
 
 /// Return the list of IRQs and their handlers.
 pub fn get_handlers() -> BTreeMap<u16, Cow<'static, str>> {
@@ -336,7 +368,9 @@ where
 /// This function will be used by only x86_64 and Armv8-M, and called from CPU's interrupt handlers.
 #[cfg(any(feature = "x86", feature = "armv8m"))]
 pub fn handle_irq(irq: u16) {
-    use crate::{heap, unwind::catch_unwind};
+    use crate::{heap, unwind::catch_unwind_raw as catch_unwind};
+
+    let _scope = HandlerScope::new();
 
     if irq == WAKEUP_IRQ.load(Ordering::Relaxed) {
         call_wakeup_handler();
@@ -371,7 +405,7 @@ pub fn handle_irq(irq: u16) {
 /// This function will be used by only aarch64 and called from CPU's interrupt handlers.
 #[cfg(feature = "aarch64")]
 pub fn handle_irqs(is_task: bool) {
-    use crate::{heap, unwind::catch_unwind};
+    use crate::{heap, unwind::catch_unwind_raw as catch_unwind};
     use core::mem::transmute;
 
     let handlers = IRQ_HANDLERS.read();
@@ -395,6 +429,8 @@ pub fn handle_irqs(is_task: bool) {
                 need_preemption = true;
                 continue;
             }
+
+            let _scope = HandlerScope::new();
 
             if irq == WAKEUP_IRQ.load(Ordering::Relaxed) {
                 call_wakeup_handler();

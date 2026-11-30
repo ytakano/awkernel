@@ -95,8 +95,9 @@ run_case fp_preemption test_fp_preemption "test_fp_preemption: task" 40 120
 
 # Panics are unwound and caught (ARM EHABI): in tasks, in an interrupt
 # handler, and in a task that has been preempted.
-# 7 cases: drops, no panic, nested, fp registers, task, irq, preempted task.
-ALLOW_PANIC=1 run_case panic_unwind test_panic_unwind "[OK]" 7 60
+# 8 cases: drops, no panic, nested, fp registers, caught in task, task, irq,
+# and preempted task.
+ALLOW_PANIC=1 run_case panic_unwind test_panic_unwind "[OK]" 8 60
 
 # panic=abort still boots.
 PANIC=abort

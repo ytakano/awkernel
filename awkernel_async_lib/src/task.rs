@@ -20,7 +20,7 @@ use awkernel_lib::{
     cpu::{all_workers, masked_workers, num_cpu, CpuSet, NUM_MAX_CPU},
     priority_queue::HIGHEST_PRIORITY,
     sync::mutex::{MCSNode, Mutex},
-    unwind::catch_unwind,
+    unwind::catch_unwind_raw,
 };
 #[cfg(target_has_atomic = "64")]
 use core::sync::atomic::AtomicU64;
@@ -214,6 +214,9 @@ pub struct TaskInfo {
     need_sched: bool,
     pub(crate) need_preemption: bool,
     panicked: bool,
+    /// The scheduler type before `panicking()`, to restore it if the task
+    /// catches the panic by itself.
+    scheduler_type_before_panic: Option<SchedulerType>,
     pub(crate) dag_info: Option<DagInfo>,
 
     #[cfg(not(feature = "no_preempt"))]
@@ -375,6 +378,7 @@ impl Tasks {
                     need_sched: false,
                     need_preemption: false,
                     panicked: false,
+                    scheduler_type_before_panic: None,
                     dag_info,
 
                     #[cfg(not(feature = "no_preempt"))]
@@ -1368,8 +1372,8 @@ pub fn run_main() {
 
                 arm_time_quantum(&task);
 
-                // Invoke a task.
-                catch_unwind(|| {
+                // Invoke a task. A panic terminates the task.
+                catch_unwind_raw(|| {
                     #[cfg(all(
                         any(target_arch = "aarch64", target_arch = "x86_64", target_arch = "arm"),
                         not(feature = "std")
@@ -1610,6 +1614,14 @@ pub fn set_need_preemption(task_id: u32, cpu_id: usize) {
 }
 
 pub fn panicking() {
+    awkernel_lib::unwind::set_panic_caught_handler(panic_caught);
+
+    // A panic in an interrupt handler is caught by the interrupt dispatcher.
+    // The running task was only interrupted, so it has not panicked.
+    if awkernel_lib::interrupt::is_handling_irq() {
+        return;
+    }
+
     let Some(task_id) = get_current_task(awkernel_lib::cpu::cpu_id()) else {
         return;
     };
@@ -1621,6 +1633,9 @@ pub fn panicking() {
         if let Some(task) = tasks.id_to_task.get(&task_id) {
             let mut node = MCSNode::new();
             let mut info = task.info.lock(&mut node);
+            if !info.panicked {
+                info.scheduler_type_before_panic = Some(info.scheduler_type);
+            }
             info.scheduler_type = SchedulerType::Panicked;
             info.panicked = true;
         } else {
@@ -1632,6 +1647,26 @@ pub fn panicking() {
     #[cfg(not(feature = "no_preempt"))]
     unsafe {
         preempt::preemption();
+    }
+}
+
+/// The running task caught a panic by `awkernel_lib::unwind::catch_unwind`,
+/// so it continues to run. Undo `panicking()`.
+fn panic_caught() {
+    let Some(task_id) = get_current_task(awkernel_lib::cpu::cpu_id()) else {
+        return;
+    };
+
+    let mut node = MCSNode::new();
+    let tasks = TASKS.lock(&mut node);
+
+    if let Some(task) = tasks.id_to_task.get(&task_id) {
+        let mut node = MCSNode::new();
+        let mut info = task.info.lock(&mut node);
+        if let Some(scheduler_type) = info.scheduler_type_before_panic.take() {
+            info.scheduler_type = scheduler_type;
+            info.panicked = false;
+        }
     }
 }
 

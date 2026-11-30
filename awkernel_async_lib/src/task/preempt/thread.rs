@@ -7,7 +7,7 @@ use awkernel_lib::{
     context::{ArchContext, Context},
     paging::{self, PAGESIZE},
     sync::mutex::{MCSNode, Mutex},
-    unwind::catch_unwind,
+    unwind::catch_unwind_raw,
 };
 use core::alloc::{GlobalAlloc, Layout};
 
@@ -159,7 +159,7 @@ fn allocate_stack(size: usize) -> Result<*mut u8, &'static str> {
         return Err("invalid layout");
     };
 
-    let result = catch_unwind(|| unsafe {
+    let result = catch_unwind_raw(|| unsafe {
         let _config = awkernel_lib::heap::TALLOC.save();
         awkernel_lib::heap::TALLOC.use_primary();
         awkernel_lib::heap::TALLOC.alloc(layout)
