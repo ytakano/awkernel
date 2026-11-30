@@ -181,6 +181,29 @@ impl ArcWake for Task {
     }
 }
 
+impl Task {
+    /// Enqueue the task to its scheduler, bypassing `ArcWake::wake`, e.g. to
+    /// re-wake a preempted or preemption-pending task.
+    ///
+    /// A task that has panicked is enqueued to the panicked scheduler,
+    /// because `panicking()` changes its scheduler type to
+    /// `SchedulerType::Panicked`, but not `Task::scheduler`. The scheduler of
+    /// the original type would not accept it.
+    pub(crate) fn enqueue(self: Arc<Self>) {
+        let panicked = {
+            let mut node = MCSNode::new();
+            let info = self.info.lock(&mut node);
+            info.panicked
+        };
+
+        if panicked {
+            scheduler::panicked::SCHEDULER.wake_task(self);
+        } else {
+            self.scheduler.wake_task(self);
+        }
+    }
+}
+
 /// Information of task.
 pub struct TaskInfo {
     pub(crate) state: State,
@@ -1266,7 +1289,7 @@ pub fn run_main() {
         if scheduler::PREEMPTION_ENABLED && RUNNING[cpu_id].load(Ordering::Relaxed) == 0 {
             // Re-wake all preemption-pending tasks, because the preemption is no longer required.
             while let Some(p) = pop_preemption_pending(cpu_id) {
-                p.scheduler.wake_task(p);
+                p.enqueue();
             }
         }
 

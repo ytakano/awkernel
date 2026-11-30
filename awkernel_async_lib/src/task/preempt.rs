@@ -109,7 +109,7 @@ fn re_schedule() {
         let mut tasks = PREEMPTED_TASKS[cpu_id].lock(&mut node);
 
         while let Some(task) = tasks.pop_front() {
-            task.scheduler.wake_task(task);
+            task.enqueue();
         }
     }
 
@@ -148,7 +148,7 @@ unsafe fn do_preemption() {
     // Otherwise, this function just returns.
     let Some(current_task_id) = get_current_task(cpu_id) else {
         remove_preemption_pending(cpu_id, next.id);
-        next.scheduler.wake_task(next);
+        next.enqueue();
         return;
     };
 
@@ -179,7 +179,7 @@ unsafe fn do_preemption() {
 
         if !next.preempts(&current_task) && !quantum_rotation {
             remove_preemption_pending(cpu_id, next.id);
-            next.scheduler.wake_task(next);
+            next.enqueue();
             return;
         }
     }
@@ -205,7 +205,7 @@ unsafe fn do_preemption() {
     // Re-wake the remaining all preemption-pending tasks with lower priorities than `next`.
     // This is necessary to handle cases where the number of IPI sends differs from the number of executions of this function.
     while let Some(p) = moved_preemption_pending.pop() {
-        p.scheduler.wake_task(p);
+        p.enqueue();
     }
 
     // If there is a task to be invoked next, execute the task.
@@ -239,7 +239,7 @@ unsafe fn do_preemption() {
         } else {
             // failed to create thread.
             log::warn!("failed to create a worker thread.");
-            next.scheduler.wake_task(next);
+            next.enqueue();
             return;
         };
 
