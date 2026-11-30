@@ -50,14 +50,14 @@ impl crate::context::Context for Context {
 
         let entry_point_addr = entry_point as *const () as u64;
 
-        unsafe {
-            core::arch::asm!("mov {}, rsp", lateout(reg) self.r15);
-            core::arch::asm!("mov rsp, {}", in(reg) self.rsp);
-            core::arch::asm!("push {}", in(reg) entry_point_addr);
-            core::arch::asm!("mov rsp, {}", in(reg) self.r15);
-        }
-
+        // Push the address of `entry_point` on the new stack, which
+        // `context_switch` returns to.
+        //
+        // This must not switch RSP to the new stack, e.g. by separate `asm!`
+        // blocks: the compiler may access the stack between them, so a wrong
+        // value could be pushed, and the new thread would return to it.
         self.rsp -= 8;
+        unsafe { core::ptr::write(self.rsp as *mut u64, entry_point_addr) };
     }
 
     unsafe fn set_argument(&mut self, arg: usize) {
