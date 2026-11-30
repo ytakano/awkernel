@@ -5,6 +5,7 @@
 - [loom](https://github.com/tokio-rs/loom)
 - [Kani](https://github.com/model-checking/kani)
 - [TLA+](https://github.com/tlaplus/tlaplus)
+- [SPIN](https://spinroot.com/)
 
 ## Summary
 
@@ -20,6 +21,8 @@
 | [Ring Queue](./awkernel_lib_verified/src/ringq.rs) | unit test | Kani |
 | Sleep CPU (no_std) | [awkernel_async_lib/src/task/wake_workers_no_std](./specification/awkernel_async_lib/src/task/wake_workers_no_std) | SPIN |
 | Sleep CPU (std) | [awkernel_async_lib/src/task/wake_workers](./specification/awkernel_async_lib/src/task/wake_workers) | SPIN |
+| [Time Keeper on a Single CPU](./awkernel_async_lib/src/scheduler/timekeeper.rs) | [awkernel_async_lib/src/scheduler/timekeeper_single_cpu](./specification/awkernel_async_lib/src/scheduler/timekeeper_single_cpu) | SPIN |
+| [Preemption of Armv8-M (PendSV Trampoline)](./kernel/src/arch/armv8m/preempt.rs) | [kernel/src/arch/armv8m/preempt](./specification/kernel/src/arch/armv8m/preempt) | SPIN |
 | [if_net](./awkernel_lib/src/net/if_net.rs) | [awkernel_lib/src/net/if_net](./specification/awkernel_lib/src/net/if_net) | SPIN |
 | PrioritizedFIFOScheduler | [awkernel_async_lib/src/task/preemptive_spin](./specification/awkernel_async_lib/src/task/preemptive_spin) | SPIN |
 | [barrier.rs](./awkernel_async_lib/src/sync/barrier.rs) | [awkernel_async_lib/src/barrier](./specification/awkernel_async_lib/src/barrier) | TLA+ |

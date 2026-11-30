@@ -24,6 +24,9 @@
 //!    there is only one pending bit of PendSV, so the return and the request
 //!    may be merged into one PendSV.
 //!
+//! This protocol is verified by a SPIN model in
+//! `specification/kernel/src/arch/armv8m/preempt`.
+//!
 //! Lazy FP stacking is disabled (FPCCR.LSPEN = 0), so the FP context of the
 //! original frame is saved when the exception is taken. For simplicity, lazy
 //! stacking is disabled for now, and FP/MVE registers are saved immediately

@@ -44,6 +44,10 @@
 //! now.
 //!
 //! With two or more CPUs, every kick wakes the primary CPU up as before.
+//!
+//! The time keeper on a single CPU, including the suppression of kicks, is
+//! verified by a SPIN model in
+//! `specification/awkernel_async_lib/src/scheduler/timekeeper_single_cpu`.
 
 use core::time::Duration;
 
