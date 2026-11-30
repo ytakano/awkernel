@@ -107,6 +107,12 @@ unsafe extern "C" fn armv8m_pendsv(psp: u32, exc_return: u32, result: *mut PendS
         && is_thread
         && awkernel_async_lib::task::get_current_task(0).is_some()
     {
+        // The pushes below are memory writes and `msr psp`, which PSPLIM
+        // does not check. So, check the stack limit here.
+        if psp.wrapping_sub(8 + BASIC_FRAME_SIZE) < psplim() {
+            stack_overflow(psp);
+        }
+
         // Push the EXC_RETURN of the original frame and a padding word.
         // PSP is 8-byte aligned after an exception entry, and stays aligned.
         psp -= 8;
@@ -137,6 +143,31 @@ unsafe extern "C" fn armv8m_pendsv(psp: u32, exc_return: u32, result: *mut PendS
     result.psp = psp;
     result.exc_return = exc_return;
     result.primask = primask;
+}
+
+/// Read PSPLIM.
+#[inline(always)]
+fn psplim() -> u32 {
+    let psplim: u32;
+    unsafe {
+        core::arch::asm!("mrs {}, psplim", out(reg) psplim, options(nomem, nostack, preserves_flags))
+    };
+    psplim
+}
+
+/// A thread has no room for the fake frame. Stop the system like a stack
+/// overflow detected by PSPLIM (UFSR.STKOF).
+fn stack_overflow(psp: u32) -> ! {
+    use core::fmt::Write;
+
+    let task = awkernel_async_lib::task::get_current_task(0);
+    let _ = write!(
+        super::console::UnsafeConsole,
+        "\r\n*** PendSV ***\r\nStack overflow while preempting: PSP = {psp:#010x}, PSPLIM = {:#010x}, task = {task:?}\r\n",
+        psplim()
+    );
+
+    awkernel_lib::delay::wait_forever();
 }
 
 /// The size of the exception frame of `exc_return` and `xpsr`.
