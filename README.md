@@ -316,7 +316,8 @@ $ make qemu-riscv32
 ## Arm Cortex-M55 (Arm MPS3 AN547, Qemu)
 
 Awkernel runs on a single CPU in the Secure state.
-Panics abort, because there is no unwinder for ARM EHABI yet.
+Panics are unwound by ARM EHABI ([ehabi_unwind](./ehabi_unwind)).
+`PANIC=abort` (e.g. `make armv8m RELEASE=1 PANIC=abort`) makes panics stop the system, which reduces the size by about 22%.
 
 ### Compile
 

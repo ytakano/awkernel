@@ -13,6 +13,9 @@ KERNEL=target/thumbv8m.main-none-eabihf/release/awkernel
 LOG_DIR="${LOG_DIR:-$(mktemp -d)}"
 mkdir -p "$LOG_DIR"
 
+# The panic strategy of the cases (PANIC=unwind or abort of the Makefile).
+PANIC=unwind
+
 # run_case NAME FEATURES PATTERN COUNT TIMEOUT_SEC [INPUT]
 #   Pass if PATTERN appears COUNT times within TIMEOUT_SEC seconds.
 #   INPUT is sent to the serial port 3 seconds after the boot.
@@ -24,13 +27,14 @@ run_case() {
     limit=$5
     input=${6:-}
     log="$LOG_DIR/$name.log"
+    allow_panic=${ALLOW_PANIC:-}
 
     echo "=== $name"
 
     if [ -n "$features" ]; then
-        make armv8m RELEASE=1 OPT="--release --features $features"
+        make armv8m RELEASE=1 PANIC="$PANIC" OPT="--release --features $features"
     else
-        make armv8m RELEASE=1
+        make armv8m RELEASE=1 PANIC="$PANIC"
     fi
 
     (sleep 3; printf '%s' "$input"; sleep "$limit") |
@@ -44,7 +48,8 @@ run_case() {
         sleep 1
         elapsed=$((elapsed + 1))
 
-        if grep -a -q -e '\[FAIL\]' -e 'panic' -e 'Fault' "$log"; then
+        if grep -a -q -e '\[FAIL\]' -e 'Fault' -e 'not caught' "$log" ||
+            { [ -z "$allow_panic" ] && grep -a -q -e 'panic' "$log"; }; then
             result=fail
             break
         fi
@@ -87,5 +92,15 @@ run_case rr_dispatch_quantum test_rr_dispatch_quantum "test_rr_dispatch_quantum:
 # FP registers are preserved across preemptions (PendSV trampoline).
 # 4 tasks x 10 rounds.
 run_case fp_preemption test_fp_preemption "test_fp_preemption: task" 40 120
+
+# Panics are unwound and caught (ARM EHABI): in tasks, in an interrupt
+# handler, and in a task that has been preempted.
+# 7 cases: drops, no panic, nested, fp registers, task, irq, preempted task.
+ALLOW_PANIC=1 run_case panic_unwind test_panic_unwind "[OK]" 7 60
+
+# panic=abort still boots.
+PANIC=abort
+run_case boot_panic_abort "" "Start [Awkernel] shell." 1 30
+PANIC=unwind
 
 echo "All smoke tests passed. Logs: $LOG_DIR"

@@ -66,6 +66,10 @@ optional = true
 path = "../applications/tests/test_rr_dispatch_quantum"
 optional = true
 
+[dependencies.test_panic_unwind]
+path = "../applications/tests/test_panic_unwind"
+optional = true
+
 [dependencies.test_async_mutex]
 path = "../applications/tests/test_async_mutex"
 optional = true
@@ -138,6 +142,7 @@ test_prioritized_fifo = ["dep:test_prioritized_fifo"]
 test_prioritized_rr = ["dep:test_prioritized_rr"]
 test_fp_preemption = ["dep:test_fp_preemption"]
 test_rr_dispatch_quantum = ["dep:test_rr_dispatch_quantum"]
+test_panic_unwind = ["dep:test_panic_unwind"]
 test_async_mutex = ["dep:test_async_mutex"]
 test_measure_channel = ["dep:test_measure_channel"]
 test_measure_channel_heavy = ["dep:test_measure_channel_heavy"]

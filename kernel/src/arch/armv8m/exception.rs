@@ -49,6 +49,9 @@ __vector_table:
 .type reset_handler, %function
 .thumb_func
 reset_handler:
+    // Never unwound through (ARM EHABI).
+    .fnstart
+    .cantunwind
     cpsid   i
 
     // Handler stack (MSP) and its limit.
@@ -116,6 +119,7 @@ reset_handler:
 3:
     wfi
     b       3b
+    .fnend
 .size reset_handler, . - reset_handler
 
 .section .text.exception_entry, \"ax\"
@@ -125,6 +129,9 @@ reset_handler:
 .type irq_entry, %function
 .thumb_func
 irq_entry:
+    // Never unwound through (ARM EHABI).
+    .fnstart
+    .cantunwind
     cpsid   i
     push    {{r0, lr}}          // keep 8-byte alignment
     mrs     r0, ipsr
@@ -133,6 +140,7 @@ irq_entry:
     pop     {{r0, lr}}
     cpsie   i
     bx      lr
+    .fnend
 .size irq_entry, . - irq_entry
 
 // Faults and unused exceptions. They never return.
@@ -140,6 +148,9 @@ irq_entry:
 .type fault_entry, %function
 .thumb_func
 fault_entry:
+    // Never unwound through (ARM EHABI).
+    .fnstart
+    .cantunwind
     cpsid   i
     tst     lr, #4              // EXC_RETURN.SPSEL
     ite     eq
@@ -151,6 +162,7 @@ fault_entry:
 4:
     wfi
     b       4b
+    .fnend
 .size fault_entry, . - fault_entry
 ",
     num_irqs = const NUM_IRQ_VECTORS,

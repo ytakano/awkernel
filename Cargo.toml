@@ -7,6 +7,7 @@ members = [
     "x86bootdisk",
     "awkernel_async_lib",
     "awkernel_lib_verified",
+    "ehabi_unwind",
     "awkernel_lib",
     "awkernel_drivers",
     "applications/awkernel_services",

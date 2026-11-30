@@ -212,6 +212,9 @@ global_asm!(
 .type pendsv_entry, %function
 .thumb_func
 pendsv_entry:
+    // Never unwound through (ARM EHABI).
+    .fnstart
+    .cantunwind
     cpsid   i
     push    {{r4, lr}}
     sub     sp, sp, #16         // PendSvResult
@@ -230,6 +233,7 @@ pendsv_entry:
     cpsie   i
 1:
     bx      lr
+    .fnend
 .size pendsv_entry, . - pendsv_entry
 
 // Thread mode, PRIMASK = 1, and SP points to the saved EXC_RETURN.
@@ -237,12 +241,16 @@ pendsv_entry:
 .type preempt_trampoline, %function
 .thumb_func
 preempt_trampoline:
+    // Never unwound through (ARM EHABI).
+    .fnstart
+    .cantunwind
     bl      armv8m_preempt_trampoline
     // SP points to the saved EXC_RETURN again. PendSV is taken right
     // after interrupts are enabled, and returns to the original frame.
     cpsie   i
 2:
     b       2b
+    .fnend
 .size preempt_trampoline, . - preempt_trampoline
 "
 );

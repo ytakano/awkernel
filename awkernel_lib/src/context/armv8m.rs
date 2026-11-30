@@ -40,6 +40,9 @@ global_asm!(
 .type context_switch, %function
 .thumb_func
 context_switch:
+    // Never unwound through (ARM EHABI).
+    .fnstart
+    .cantunwind
     // r0: current, r1: next
 
     // Save the current context.
@@ -69,6 +72,7 @@ context_switch:
     clrex
 
     bx      lr
+    .fnend
 .size context_switch, . - context_switch
 "
 );
@@ -107,11 +111,15 @@ global_asm!(
 .type entry_point, %function
 .thumb_func
 entry_point:
+    // Never unwound through (ARM EHABI).
+    .fnstart
+    .cantunwind
     mov     r0, r4
     blx     r5
 1:
     wfi
     b       1b
+    .fnend
 .size entry_point, . - entry_point
 "
 );

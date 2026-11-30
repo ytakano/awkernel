@@ -21,6 +21,7 @@ for t in aarch64_virt raspi raspi5 x86 rv32 rv64 std rd_gen_to_dags; do
 done
 
 AWKERNEL_NUM_MAX_CPU=1 cargo clippy_armv8m -- --deny warnings
+AWKERNEL_NUM_MAX_CPU=1 RUSTFLAGS="-C panic=unwind" cargo clippy_armv8m -- --deny warnings
 
 # Without preemption.
 cargo clippy_x86 --features no_preempt -- --deny warnings

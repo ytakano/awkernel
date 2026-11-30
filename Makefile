@@ -214,11 +214,12 @@ qemu-riscv32: target/riscv32imac-unknown-none-elf/$(BUILD)/awkernel
 
 # Armv8-M (Cortex-M55, Arm MPS3 AN547)
 #
-# Single CPU. Panics abort, because there is no unwinder for ARM EHABI yet,
-# so `-C panic=unwind` of RUSTC_MISC_ARGS is not used.
+# Single CPU. Panics are unwound by ARM EHABI (ehabi_unwind).
+# `PANIC=abort` makes panics stop the system, which reduces the size.
 
+PANIC ?= unwind
 ARMV8M_ENV = AWKERNEL_NUM_MAX_CPU=1
-ARMV8M_RUSTFLAGS = -C link-arg=-Tawkernel.ld -C target-cpu=cortex-m55
+ARMV8M_RUSTFLAGS = -C link-arg=-Tawkernel.ld -C target-cpu=cortex-m55 -C panic=$(PANIC)
 
 armv8m: FORCE
 	$(ARMV8M_ENV) RUSTFLAGS="$(ARMV8M_RUSTFLAGS)" cargo +$(RUSTV) armv8m $(OPT)
@@ -258,6 +259,7 @@ test: FORCE
 	cargo test_awkernel_drivers
 	cargo test_smoltcp
 	cargo test_rd_gen_to_dags
+	cargo test --package ehabi_unwind
 
 # Format
 

@@ -1,11 +1,13 @@
-#[cfg(not(feature = "armv8m"))]
+#[cfg(any(not(feature = "armv8m"), panic = "unwind"))]
 use alloc::boxed::Box;
 use awkernel_lib::delay::wait_forever;
-#[cfg(not(feature = "armv8m"))]
+#[cfg(any(not(feature = "armv8m"), panic = "unwind"))]
 use awkernel_lib::heap::TALLOC;
 
-#[cfg(not(feature = "armv8m"))]
+#[cfg(any(not(feature = "armv8m"), panic = "unwind"))]
 use core::ffi::c_void;
+#[cfg(all(feature = "armv8m", panic = "unwind"))]
+use ehabi_unwind::abi::{_Unwind_Backtrace, _Unwind_GetIP, UnwindContext, UnwindReasonCode};
 #[cfg(not(feature = "armv8m"))]
 use unwinding::abi::{_Unwind_Backtrace, _Unwind_GetIP, UnwindContext, UnwindReasonCode};
 
@@ -26,12 +28,18 @@ unsafe extern "C" {
 }
 
 #[cfg(any(
-    feature = "x86",
-    feature = "aarch64",
-    feature = "rv32",
-    feature = "rv64"
+    all(
+        any(
+            feature = "x86",
+            feature = "aarch64",
+            feature = "rv32",
+            feature = "rv64"
+        ),
+        not(feature = "debug")
+    ),
+    // Armv8-M prints only the addresses even with `debug`.
+    all(feature = "armv8m", panic = "unwind")
 ))]
-#[cfg(not(feature = "debug"))]
 fn stack_trace() {
     struct CallbackData {
         counter: usize,
@@ -157,7 +165,8 @@ fn stack_trace() {
     feature = "x86",
     feature = "aarch64",
     feature = "rv32",
-    feature = "rv64"
+    feature = "rv64",
+    all(feature = "armv8m", panic = "unwind")
 ))]
 #[panic_handler]
 fn panic(info: &core::panic::PanicInfo) -> ! {
@@ -169,16 +178,25 @@ fn panic(info: &core::panic::PanicInfo) -> ! {
 
     awkernel_async_lib::task::panicking();
     stack_trace();
+
+    #[cfg(not(feature = "armv8m"))]
     unwinding::panic::begin_panic(Box::new(()));
+
+    // ARM EHABI. It returns only if the panic is not caught.
+    #[cfg(feature = "armv8m")]
+    {
+        let code = ehabi_unwind::panic::begin_panic(Box::new(()));
+        log::error!("The panic was not caught: {code:?}");
+    }
+
     wait_forever();
 }
 
-/// Armv8-M: panics abort, because there is no unwinder for ARM EHABI yet
-/// (see plan/cortex_m55.md §3.3). A panic stops the system.
+/// Armv8-M with `-C panic=abort`: a panic stops the system.
 ///
 /// The message is printed directly to the console, because the panicking
 /// context may hold a lock that the logger or the scheduler needs.
-#[cfg(feature = "armv8m")]
+#[cfg(all(feature = "armv8m", not(panic = "unwind")))]
 #[panic_handler]
 fn panic(info: &core::panic::PanicInfo) -> ! {
     use core::fmt::Write;

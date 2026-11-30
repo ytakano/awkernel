@@ -41,6 +41,9 @@ pub async fn run() -> Result<(), Cow<'static, str>> {
     #[cfg(feature = "test_rr_dispatch_quantum")]
     test_rr_dispatch_quantum::run().await; // test for the RR quantum armed at dispatch
 
+    #[cfg(feature = "test_panic_unwind")]
+    test_panic_unwind::run().await; // test for unwinding panics
+
     #[cfg(feature = "test_async_mutex")]
     test_async_mutex::run().await; // test for async_mutex
 

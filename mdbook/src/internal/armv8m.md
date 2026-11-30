@@ -15,7 +15,7 @@ $ scripts/qemu_smoke_armv8m.sh   # smoke tests on QEMU
 ```
 
 It runs on a [single CPU](single_cpu.md) in the Secure state, without an MMU
-or an MPU. Panics abort, because there is no unwinder for ARM EHABI yet.
+or an MPU. Panics are unwound by ARM EHABI (see [Panic](#panic)).
 
 ## Memory Map and Boot
 
@@ -149,3 +149,43 @@ registers detect stack overflows.
 
 A stack overflow raises a UsageFault (`UFSR.STKOF`) and stops the system
 with the ID of the running task.
+
+## Panic
+
+32-bit Arm targets have only the unwind tables of ARM EHABI (`.ARM.exidx`
+and `.ARM.extab`), not `.eh_frame` of DWARF, so the `unwinding` crate used by
+the other architectures does not work. The
+[ehabi_unwind](https://github.com/tier4/awkernel/tree/main/ehabi_unwind)
+crate is an unwinder for ARM EHABI in pure Rust, with the same API as the
+`unwinding` crate.
+
+- `_Unwind_RaiseException` (phase 1: search, phase 2: cleanup),
+  `_Unwind_Resume`, and `_Unwind_Backtrace`. The entries in assembly save
+  the registers of the caller (r0-r15 and d0-d15) as the virtual register
+  set.
+- The personality routines of the compact model
+  (`__aeabi_unwind_cpp_pr0`, `pr1`, and `pr2`), and `rust_eh_personality` of
+  the generic model, which parses the LSDA of LLVM. On ARM EHABI, a
+  personality routine unwinds its frame by itself.
+- `begin_panic()` and `catch_unwind()`.
+
+The decoders of the unwind instructions, the exception index table, and the
+LSDA are tested on the host (`cargo test --package ehabi_unwind`).
+
+The assembly functions that must not be unwound through (the reset handler,
+the exception entries, `context_switch`, the thread entry, and the PendSV
+trampoline) are marked by `.fnstart`, `.cantunwind`, and `.fnend`. Unwinding
+and backtraces stop there.
+
+The panic strategy is chosen by `PANIC` of the Makefile (`unwind` by
+default, or `abort`), which is passed to `-C panic`. The code selects the
+implementation by `cfg(panic = "unwind")`. With `abort`, the unwind tables
+are not emitted, and a panic prints its message and stops the system. The
+size of `.text`, `.rodata`, `.ARM.extab`, and `.ARM.exidx` grows by about
+28% with `unwind`.
+
+[test_panic_unwind](https://github.com/tier4/awkernel/tree/main/applications/tests/test_panic_unwind)
+checks the drops of the frames, the callee-saved FP registers, and the
+panics in a task, in an interrupt handler, and in a task that has been
+preempted.
+
