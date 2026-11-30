@@ -581,7 +581,7 @@ Phase 6 の実装後（`ehabi_unwind` を含む実際のビルド）:
 - 状況: PrioritizedRR のタスク P がビジーな RR タスク B とローテーションしている。P が panic すると、`panicking()` が P のスケジューラ種別を `Panicked` に変え、`preemption()` を呼ぶ。P の unwind が終わった後、B が走り続け、sleep から起きた PrioritizedFIFO のタスク（テスト本体）が B をプリエンプトしない。
 - 確認できたこと:
   - `re_schedule` などが panic したタスクを元のスケジューラに再投入して `unreachable!()` で panic していた問題は修正した（`Task::enqueue`）。修正後も上記は残る。
-  - M55（1 CPU）: B を 500ms で終わるようにすると合格する。B を無期限ループにすると、テスト本体が戻らない。止まった時点で、タイマは 4ms ごとに発火し、キューには 2 タスク、`RUNNING` は 8。
+  - M55（1 CPU）: B を 500ms で終わるようにすると合格する。B を無期限ループにすると、テスト本体が戻らない。止まった時点で、タイマは 4ms ごとに発火し、キューには 2 タスク、`RUNNING` は 8。P の panic の後に別の panic は起きていない（gdb で `rust_begin_unwind` を監視して確認）ので、wake 経路での panic（例: 削除済みタスクの `get_task` による `unwrap`）で wake が失われているのではない。
   - aarch64_virt: `-smp 1`/`-smp 4` とも、B を有限にすると合格する。
   - x86_64: `-smp 1`/`-smp 4` とも、B を有限にしても、このケースで止まる（`enqueue` の修正の前から）。
 - 再現: `make x86_64 RELEASE=1 OPT="--release --features test_panic_unwind"`。M55 では `test_panic_unwind` の busy タスクの上限（500ms）を外す。
