@@ -16,6 +16,8 @@
   - [Interrupt Controller](./internal/interrupt_controller.md)
   - [Memory Allocator](./internal/memory_allocator.md)
   - [Scheduler](./internal/scheduler.md)
+  - [Single CPU](./internal/single_cpu.md)
+  - [Armv8-M (Cortex-M55)](./internal/armv8m.md)
   - [PCIe](./internal/PCIe.md)
 - [License](./LICENSE.md)
   - [Awkernel](./license/awkernel.md)

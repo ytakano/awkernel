@@ -50,6 +50,9 @@ no_preempt = []
 
 If you want to disable preemption, please enable the `no_preempt` feature as
 `default = ["no_preempt"]`.
+The `awkernel` (kernel) and `awkernel_userland` packages also have the
+`no_preempt` feature, which enables it, e.g.
+`make armv8m RELEASE=1 OPT="--release --features no_preempt"`.
 
 # Implementation
 
@@ -270,3 +273,39 @@ entry_point:
 "
 );
 ```
+
+## Armv8-M
+
+For Armv8-M, the `Context` structure is defined in
+[awkernel_lib/src/context/armv8m.rs](https://github.com/tier4/awkernel/blob/main/awkernel_lib/src/context/armv8m.rs) as follows.
+
+```rust
+#[derive(Debug, Copy, Clone, Default)]
+#[repr(C)]
+pub struct Context {
+    /// r4-r11
+    pub gp_regs: [u32; 8],
+
+    /// Stack pointer (PSP).
+    pub sp: u32,
+
+    /// Link register (return address with the Thumb bit).
+    pub lr: u32,
+
+    /// s16-s31
+    pub fp_regs: [u32; 16],
+
+    /// PSPLIM (stack limit). 0 means no limit.
+    pub stack_limit: u32,
+}
+```
+
+`context_switch` saves and restores the callee-saved registers, and switches
+PSPLIM with the stack pointer: it sets PSPLIM to 0, switches the stack
+pointer, and then sets the PSPLIM of the next thread, so that the stack
+pointer never goes below the limit in between.
+s16-s31 are always saved, regardless of CONTROL.FPCA.
+
+On Cortex-M, a thread must not be switched in an interrupt handler (Handler
+mode). See [Armv8-M (Cortex-M55)](armv8m.md#preemption) for how a preemption
+by an interrupt calls `context_switch` in Thread mode.
