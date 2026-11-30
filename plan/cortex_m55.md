@@ -31,10 +31,13 @@ QEMU `mps3-an547` で Cortex-M55 上の awkernel が起動し、シェル、slee
 17. UART 受信割り込み
 18. ボード別のメモリサイズ設定
 19. mdbook の解説
+20. panic を再投入した際の `unreachable!()` の修正（`Task::enqueue`）
+21. ARM EHABI アンワインダ（`ehabi_unwind`）と panic の unwind 対応（Phase 6）
 
 **未実施（次の作業候補）**
-- Phase 6: ARM EHABI アンワインダ（panic の unwind 対応）。
 - 実機（または FVP）でのサイクル数計測（QEMU TCG はサイクル精度がない。§7）。
+- §8 の既知の問題（panic した RR タスクの後のスケジューリング）の調査。
+- `ehabi_unwind` を `unwinding` クレートへ upstream するか（fork・PR の作成は外部への公開になるので未実施。判断待ち）。
 
 ---
 
@@ -454,15 +457,15 @@ QEMU `mps3-an547` で Cortex-M55 上の awkernel が起動し、シェル、slee
 - [x] ヒープサイズ（`BACKUP_HEAP_SIZE` 等）/ スタックサイズの arch・ボード別設定化（実機の小容量 SRAM を見据えて。`NUM_MAX_CPU` は Phase 1 で対応済み）。→ Armv8-M はボード設定（`kernel/src/arch/armv8m/config.rs`）に `BACKUP_HEAP_SIZE`・`MAX_PRIMARY_HEAP_SIZE`・`THREAD_STACK_SIZE` を置き、ブートスタックと MSP はリンカスクリプトで定義。スレッドのスタックサイズ（全アーキで 2MiB 固定だった）は `awkernel_lib::config::set_thread_stack_size()` で設定可能にした。mps3_an547 の値は変更なし（`test_fp_preemption` はスレッドスタック 4KiB でも動き、512B では STKOF で停止することを確認）。
 
 ### Phase 6: panic の unwind 対応（ARM EHABI）
-- [ ] `unwinding` クレートに ARM EHABI 対応を純 Rust で追加（upstream への PR を目指す。マージまでは fork を git 依存で使用）。
+- [x] `unwinding` クレートに ARM EHABI 対応を純 Rust で追加（upstream への PR を目指す。マージまでは fork を git 依存で使用）。→ fork と PR は外部への公開を伴うので行わず、`unwinding` クレートと同じ API（`abi::{_Unwind_Backtrace, _Unwind_GetIP, UnwindContext, UnwindReasonCode}`、`panic::{begin_panic, catch_unwind}`）を持つ独立したクレート `ehabi_unwind` としてリポジトリ内に実装した（依存クレートなし）。upstream する場合は、このクレートを `unwinding` の arm 向け実装として移すことになる。
   - `.ARM.exidx` 探索、コンパクト形式（pr0/pr1/pr2）の命令解釈、`_Unwind_RaiseException` / `_Unwind_Resume` / `_Unwind_Backtrace` / `_Unwind_VRS_*`。
   - EHABI 版 `rust_eh_personality`（std の `gcc.rs` を参考に移植）。
   - `_Unwind_Control_Block` ベースの `begin_panic` / `catch_unwind`。
-- [ ] リンカスクリプトに `.ARM.exidx` / `.ARM.extab` と `__exidx_start` / `__exidx_end` を追加。
-- [ ] アセンブリ関数（`context_switch`, PendSV, トランポリン, リセットハンドラ）に `.fnstart` / `.cantunwind` / `.fnend`。
-- [ ] `kernel/src/nostd.rs` のバックトレースを EHABI で動作確認。
-- [ ] タスク内 panic、割り込みハンドラ内 panic、プリエンプション中 panic の QEMU テスト。
-- [ ] panic=abort / unwind をビルド時に選べる feature を整備し、両者のバイナリサイズを記録。
+- [x] リンカスクリプトに `.ARM.exidx` / `.ARM.extab` と `__exidx_start` / `__exidx_end` を追加。→ Phase 2 で追加済み。
+- [x] アセンブリ関数（`context_switch`, PendSV, トランポリン, リセットハンドラ）に `.fnstart` / `.cantunwind` / `.fnend`。→ これらに加え、`irq_entry`・`fault_entry`・スレッドの `entry_point`、`ehabi_unwind` 自身のアセンブリ関数にも付けた。
+- [x] `kernel/src/nostd.rs` のバックトレースを EHABI で動作確認。→ アドレスのみ表示（`debug` でも addr2line は使わない）。`llvm-addr2line` で `rust_begin_unwind → panic_fmt → テスト → spawn → run_main → run → run_single_cpu → main → kernel_main → reset_handler` と正しく辿れることを確認。
+- [x] タスク内 panic、割り込みハンドラ内 panic、プリエンプション中 panic の QEMU テスト。→ `test_panic_unwind`（フレームの Drop、入れ子の `catch_unwind`、callee-saved FP レジスタ、タスク内、割り込みハンドラ内、プリエンプトされた後のタスク内）。M55 と aarch64_virt（`-smp 1`/`-smp 4`）で合格し、スモークテストに追加。このテストで既存の不具合を 1 件見つけて修正（`Task::enqueue`）し、もう 1 件を §8 に記録した。
+- [x] panic=abort / unwind をビルド時に選べる feature を整備し、両者のバイナリサイズを記録。→ feature ではなく Makefile の `PANIC=unwind|abort`（既定 unwind、`-C panic` に渡す）で選び、コードは `cfg(panic = "unwind")` で切り替える（panic 戦略は rustflags なので feature にすると不整合を起こし得る）。サイズは §7.4。スモークテストで abort 版の起動も確認。CI で両方を clippy。
 
 ### 将来
 - **FPU 保存の最適化（lazy stacking の有効化）**: 割り込み応答時間の改善のため実施予定。PendSV での lazy 状態の確定処理を追加し、プリエンプション計測結果と比較する。
@@ -554,5 +557,33 @@ QEMU TCG はサイクル精度がなく、時刻（システムカウンタ）�
 | `.data` | 34,228 | 34,228 | 0 |
 | ROM 合計（上記の和） | 789,850 | 1,000,927 | +211,077（+26.7%） |
 
-Phase 6 で、これにアンワインダと personality が加わる。小容量の実機では panic=abort を選べるようにしておく。
+Phase 6 の実装後（`ehabi_unwind` を含む実際のビルド）:
+
+| セクション | abort | unwind |
+|---|---|---|
+| `.text` | 697,142 | 835,784 |
+| `.rodata` | 58,172 | 60,595 |
+| `.ARM.extab` | 0 | 70,844 |
+| `.ARM.exidx` | 32 | 13,128 |
+| `.data` | 34,232 | 34,228 |
+| 合計 | 789,578 | 1,014,579（+225,001、+28.5%） |
+
+アンワインダと personality のシンボルは合計約 6KB で、増加の大半は巻き戻し表とランディングパッド。小容量の実機では `PANIC=abort` を選ぶ。
+
+---
+
+## 8. 既知の問題（2026-11-30）
+
+### 8.1 panic した RR タスクの後、上位のタスクがビジーな RR タスクをプリエンプトできない
+
+`test_panic_unwind` の「プリエンプトされた後のタスク内 panic」のケースで見つかった。アンワインダではなく、スケジューラの問題（AArch64 / x86_64 でも起きる）。
+
+- 状況: PrioritizedRR のタスク P がビジーな RR タスク B とローテーションしている。P が panic すると、`panicking()` が P のスケジューラ種別を `Panicked` に変え、`preemption()` を呼ぶ。P の unwind が終わった後、B が走り続け、sleep から起きた PrioritizedFIFO のタスク（テスト本体）が B をプリエンプトしない。
+- 確認できたこと:
+  - `re_schedule` などが panic したタスクを元のスケジューラに再投入して `unreachable!()` で panic していた問題は修正した（`Task::enqueue`）。修正後も上記は残る。
+  - M55（1 CPU）: B を 500ms で終わるようにすると合格する。B を無期限ループにすると、テスト本体が戻らない。止まった時点で、タイマは 4ms ごとに発火し、キューには 2 タスク、`RUNNING` は 8。
+  - aarch64_virt: `-smp 1`/`-smp 4` とも、B を有限にすると合格する。
+  - x86_64: `-smp 1`/`-smp 4` とも、B を有限にしても、このケースで止まる（`enqueue` の修正の前から）。
+- 再現: `make x86_64 RELEASE=1 OPT="--release --features test_panic_unwind"`。M55 では `test_panic_unwind` の busy タスクの上限（500ms）を外す。
+- 調査の候補: `panicking()` 中の `preemption()` で P がプリエンプトされたときの `RUNNING` / current task の記録、Panicked スケジューラのタスクがプリエンプション保留になる経路、`invoke_preemption_tick` が current task の種別（Panicked）を見て RR の回転をしない経路。
 
