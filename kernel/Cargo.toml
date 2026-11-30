@@ -110,6 +110,10 @@ rv64 = [
     #    "awkernel_drivers/rv64",
 ]
 std = ["awkernel_lib/std", "awkernel_async_lib/std", "dep:libc"]
+# Armv8-M Mainline (Cortex-M33/M55/M85). Panics abort (no ARM EHABI unwinder yet).
+armv8m = ["awkernel_lib/armv8m", "awkernel_drivers/armv8m", "heap-tlsf"]
+# Arm MPS3 AN547 (Cortex-M55, Corstone-300) on QEMU `mps3-an547`.
+mps3_an547 = ["armv8m"]
 aarch64 = [
     "no_std_unwinding",
     "awkernel_lib/aarch64",

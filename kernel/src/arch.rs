@@ -10,6 +10,9 @@ mod rv32;
 #[cfg(all(feature = "rv64", not(feature = "std")))]
 mod rv64;
 
+#[cfg(all(feature = "armv8m", not(feature = "std")))]
+mod armv8m;
+
 #[cfg(feature = "std")]
 mod std_common;
 

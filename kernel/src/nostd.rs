@@ -1,7 +1,12 @@
+#[cfg(not(feature = "armv8m"))]
 use alloc::boxed::Box;
-use awkernel_lib::{delay::wait_forever, heap::TALLOC};
+use awkernel_lib::delay::wait_forever;
+#[cfg(not(feature = "armv8m"))]
+use awkernel_lib::heap::TALLOC;
 
+#[cfg(not(feature = "armv8m"))]
 use core::ffi::c_void;
+#[cfg(not(feature = "armv8m"))]
 use unwinding::abi::{_Unwind_Backtrace, _Unwind_GetIP, UnwindContext, UnwindReasonCode};
 
 // Base address and size of each debug section
@@ -165,5 +170,32 @@ fn panic(info: &core::panic::PanicInfo) -> ! {
     awkernel_async_lib::task::panicking();
     stack_trace();
     unwinding::panic::begin_panic(Box::new(()));
+    wait_forever();
+}
+
+/// Armv8-M: panics abort, because there is no unwinder for ARM EHABI yet
+/// (see plan/cortex_m55.md §3.3). A panic stops the system.
+///
+/// The message is printed directly to the console, because the panicking
+/// context may hold a lock that the logger or the scheduler needs.
+#[cfg(feature = "armv8m")]
+#[panic_handler]
+fn panic(info: &core::panic::PanicInfo) -> ! {
+    use core::fmt::Write;
+
+    struct UnsafeConsole;
+
+    impl Write for UnsafeConsole {
+        fn write_str(&mut self, s: &str) -> core::fmt::Result {
+            unsafe { awkernel_lib::console::unsafe_puts(s) };
+            Ok(())
+        }
+    }
+
+    awkernel_lib::interrupt::disable();
+
+    let task = awkernel_async_lib::task::get_current_task(awkernel_lib::cpu::cpu_id());
+    let _ = write!(UnsafeConsole, "\r\npanic: task = {task:?}, {info}\r\n");
+
     wait_forever();
 }

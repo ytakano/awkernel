@@ -13,6 +13,9 @@ pub mod rv32;
 #[cfg(all(feature = "rv64", not(feature = "std")))]
 pub mod rv64;
 
+#[cfg(all(feature = "armv8m", not(feature = "std")))]
+pub mod armv8m;
+
 #[cfg(feature = "std")]
 pub mod std_common;
 
@@ -27,6 +30,9 @@ pub(crate) use self::rv32::RV32 as ArchImpl;
 
 #[cfg(all(feature = "rv64", not(feature = "std")))]
 pub(crate) use self::rv64::RV64 as ArchImpl;
+
+#[cfg(all(feature = "armv8m", not(feature = "std")))]
+pub(crate) use self::armv8m::ArmV8M as ArchImpl;
 
 #[cfg(feature = "std")]
 pub(crate) use self::std_common::StdCommon as ArchImpl;

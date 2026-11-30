@@ -94,6 +94,8 @@ x86 = [
 aarch64 = ["dep:unwinding", "awkernel_sync/aarch64"]
 rv32 = ["dep:riscv", "dep:unwinding", "awkernel_sync/rv32"]
 rv64 = ["dep:riscv", "dep:unwinding", "awkernel_sync/rv64"]
+# Armv8-M Mainline (Cortex-M33/M55/M85). Panics abort; there is no unwinder for ARM EHABI yet.
+armv8m = ["awkernel_sync/armv8m"]
 std = ["dep:libc", "dep:socket2", "dep:x86_64", "awkernel_sync/std"]
 spinlock = ["awkernel_sync/spinlock"]
 # LFN (Long File Name) support

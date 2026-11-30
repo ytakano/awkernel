@@ -12,6 +12,12 @@ mod x86_64;
 #[cfg(target_arch = "x86_64")]
 pub use self::x86_64::Context as ArchContext;
 
+#[cfg(target_arch = "arm")]
+mod armv8m;
+
+#[cfg(target_arch = "arm")]
+pub use armv8m::Context as ArchContext;
+
 #[cfg(target_arch = "riscv32")]
 mod rv32;
 

@@ -333,8 +333,8 @@ where
 }
 
 /// Handle the pending interrupt request.
-/// This function will be used by only x86_64 and called from CPU's interrupt handlers.
-#[cfg(feature = "x86")]
+/// This function will be used by only x86_64 and Armv8-M, and called from CPU's interrupt handlers.
+#[cfg(any(feature = "x86", feature = "armv8m"))]
 pub fn handle_irq(irq: u16) {
     use crate::{heap, unwind::catch_unwind};
 
@@ -435,7 +435,7 @@ pub fn set_wakeup_handler(handler: fn()) {
     WAKEUP_FN.store(handler as *mut (), Ordering::Relaxed);
 }
 
-#[cfg(any(feature = "x86", feature = "aarch64"))]
+#[cfg(any(feature = "x86", feature = "aarch64", feature = "armv8m"))]
 fn call_wakeup_handler() {
     let ptr = WAKEUP_FN.load(Ordering::Relaxed);
     let handler = unsafe { core::mem::transmute::<*mut (), fn()>(ptr) };
@@ -443,7 +443,7 @@ fn call_wakeup_handler() {
 }
 
 /// Handle preemption.
-#[cfg(feature = "x86")]
+#[cfg(any(feature = "x86", feature = "armv8m"))]
 pub fn handle_preemption() {
     use core::mem::transmute;
 

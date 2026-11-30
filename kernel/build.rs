@@ -40,6 +40,8 @@ fn main() {
         riscv32();
     } else if has_feature("RV64") {
         riscv64();
+    } else if has_feature("MPS3_AN547") {
+        publish_linker_script("armv8m-mps3-an547.lds", None);
     }
 }
 

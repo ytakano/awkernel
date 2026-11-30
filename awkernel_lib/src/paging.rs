@@ -41,6 +41,9 @@ pub const PAGESIZE: usize = 4 * 1024;
 #[cfg(any(feature = "x86", feature = "aarch64"))]
 pub const USER_START: usize = 0x1FFFFFF << 39;
 
+#[cfg(feature = "armv8m")]
+pub const USER_START: usize = 0; // There is no MMU.
+
 #[cfg(feature = "rv32")]
 pub const USER_START: usize = 1024 * 1024 * 1024 * 2; // 2 GiB
 

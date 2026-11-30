@@ -40,7 +40,7 @@ RUSTV=nightly-2026-11-09
 
 all: aarch64 x86_64 riscv32 riscv64 std
 
-check: check_aarch64 check_x86_64 check_std check_riscv32 check_riscv64
+check: check_aarch64 check_x86_64 check_std check_riscv32 check_riscv64 check_armv8m
 
 clippy:
 	cargo +$(RUSTV) clippy_x86
@@ -49,6 +49,7 @@ clippy:
 	cargo +$(RUSTV) clippy_aarch64_virt
 	cargo +$(RUSTV) clippy_rv32
 	cargo +$(RUSTV) clippy_rv64
+	AWKERNEL_NUM_MAX_CPU=1 cargo +$(RUSTV) clippy_armv8m
 	cargo +$(RUSTV) clippy_std
 	cargo +$(RUSTV) clippy_rd_gen_to_dags
 
@@ -210,6 +211,29 @@ qemu-riscv64: target/riscv64gc-unknown-none-elf/release/awkernel
 qemu-riscv32: target/riscv32imac-unknown-none-elf/$(BUILD)/awkernel
 	qemu-system-riscv32 -machine virt -bios none -kernel $< -m 1G -nographic -smp 4 -monitor telnet::5556,server,nowait
 
+
+# Armv8-M (Cortex-M55, Arm MPS3 AN547)
+#
+# Single CPU. Panics abort, because there is no unwinder for ARM EHABI yet,
+# so `-C panic=unwind` of RUSTC_MISC_ARGS is not used.
+
+ARMV8M_ENV = AWKERNEL_NUM_MAX_CPU=1
+ARMV8M_RUSTFLAGS = -C link-arg=-Tawkernel.ld -C target-cpu=cortex-m55
+
+armv8m: FORCE
+	$(ARMV8M_ENV) RUSTFLAGS="$(ARMV8M_RUSTFLAGS)" cargo +$(RUSTV) armv8m $(OPT)
+
+check_armv8m: FORCE
+	$(ARMV8M_ENV) cargo +$(RUSTV) check_armv8m
+
+clippy_armv8m: FORCE
+	$(ARMV8M_ENV) cargo +$(RUSTV) clippy_armv8m
+
+qemu-mps3-an547: armv8m
+	qemu-system-arm -M mps3-an547 -kernel target/thumbv8m.main-none-eabihf/$(BUILD)/awkernel -nographic -monitor telnet::$(QEMUPORT),server,nowait
+
+debug-mps3-an547: armv8m
+	qemu-system-arm -M mps3-an547 -kernel target/thumbv8m.main-none-eabihf/$(BUILD)/awkernel -nographic -monitor telnet::$(QEMUPORT),server,nowait -s -S
 
 # Linux / macOS
 

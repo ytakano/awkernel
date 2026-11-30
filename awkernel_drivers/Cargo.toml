@@ -66,6 +66,7 @@ features = [
 default = []
 x86 = ["awkernel_lib/x86", "dep:acpi", "dep:x86_64", "dep:bootloader_api"]
 rv32 = ["awkernel_lib/rv32"]
+armv8m = ["awkernel_lib/armv8m"]
 aarch64 = ["awkernel_lib/aarch64", "dep:embedded-hal", "dep:embedded-hal-nb"]
 spinlock = ["awkernel_lib/spinlock"]
 std = ["awkernel_lib/std"]
