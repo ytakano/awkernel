@@ -130,6 +130,7 @@ impl WorkerThreadContext {
 
         unsafe {
             cpu_ctx.set_stack_pointer(stack_pointer as usize);
+            cpu_ctx.set_stack_limit(stack_mem.as_usize());
             cpu_ctx.set_entry_point(entry, arg);
         }
 

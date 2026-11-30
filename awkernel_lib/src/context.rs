@@ -50,4 +50,14 @@ pub trait Context: Default {
     ///
     /// This function must be called for only initialization purpose.
     unsafe fn set_argument(&mut self, arg: usize);
+
+    /// Set the lowest address of the stack, below which the stack pointer
+    /// must not go. Architectures that detect stack overflows by hardware
+    /// (e.g. PSPLIM of Armv8-M) use it. The default implementation does
+    /// nothing.
+    ///
+    /// # Safety
+    ///
+    /// This function must be called for only initialization purpose.
+    unsafe fn set_stack_limit(&mut self, _limit: usize) {}
 }

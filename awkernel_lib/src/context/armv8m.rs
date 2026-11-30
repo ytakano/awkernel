@@ -7,6 +7,8 @@
 //! - s16-s31 are always saved, regardless of CONTROL.FPCA. A thread that was
 //!   preempted by an exception may have live s16-s31 even if FPCA is 0
 //!   (see plan/cortex_m55.md §3.2).
+//! - PSPLIM (the stack limit) is switched with the stack pointer, so that a
+//!   stack overflow of a thread raises a UsageFault (UFSR.STKOF).
 //! - FPSCR is not saved. Its mode bits and cumulative exception flags are
 //!   shared by all threads, as the AArch64 implementation does not save FPCR.
 use core::arch::global_asm;
@@ -25,6 +27,9 @@ pub struct Context {
 
     /// s16-s31
     pub fp_regs: [u32; 16],
+
+    /// PSPLIM (stack limit). 0 means no limit.
+    pub stack_limit: u32,
 }
 
 global_asm!(
@@ -43,13 +48,22 @@ context_switch:
     str     r2, [r0], #4
     str     lr, [r0], #4
     vstmia  r0!, {{s16-s31}}
+    mrs     r3, psplim
+    str     r3, [r0]
 
     // Restore the next context.
     ldmia   r1!, {{r4-r11}}
     ldr     r2, [r1], #4
     ldr     lr, [r1], #4
     vldmia  r1!, {{s16-s31}}
+    ldr     r3, [r1]
+
+    // The new SP may be below the current limit. So, clear the limit, switch
+    // SP, and then set the new limit.
+    movs    r0, #0
+    msr     psplim, r0
     mov     sp, r2
+    msr     psplim, r3
 
     // The exclusive monitor may be held by the previous thread.
     clrex
@@ -73,6 +87,11 @@ impl crate::context::Context for Context {
 
     unsafe fn set_argument(&mut self, arg: usize) {
         self.gp_regs[0] = arg as u32; // r4
+    }
+
+    unsafe fn set_stack_limit(&mut self, limit: usize) {
+        // PSPLIM is 8-byte aligned.
+        self.stack_limit = ((limit + 7) & !7) as u32;
     }
 }
 

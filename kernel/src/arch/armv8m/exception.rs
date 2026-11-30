@@ -10,7 +10,7 @@
 //!   context.
 
 use awkernel_lib::arch::armv8m::scb;
-use core::arch::global_asm;
+use core::{arch::global_asm, fmt::Write};
 
 /// The number of external interrupts in the vector table.
 const NUM_IRQ_VECTORS: usize = 480;
@@ -210,26 +210,29 @@ extern "C" fn armv8m_fault_handler(frame: *const u32, exc_return: u32, ipsr: u32
 
     let task = awkernel_async_lib::task::get_current_task(0);
 
-    unsafe {
-        awkernel_lib::console::unsafe_puts("\r\n*** ");
-        awkernel_lib::console::unsafe_puts(name);
-        awkernel_lib::console::unsafe_puts(" ***\r\n");
-    }
-
-    log::error!(
-        "{name}: EXC_RETURN = {exc_return:#010x}, CFSR = {cfsr:#010x}, HFSR = {hfsr:#010x}, MMFAR = {mmfar:#010x}, BFAR = {bfar:#010x}"
+    // Print directly to the console. The logger is buffered and flushed by a
+    // task, which never runs again.
+    let mut con = super::console::UnsafeConsole;
+    let _ = write!(con, "\r\n*** {name} ***\r\n");
+    let _ = write!(
+        con,
+        "EXC_RETURN = {exc_return:#010x}, CFSR = {cfsr:#010x}, HFSR = {hfsr:#010x}, MMFAR = {mmfar:#010x}, BFAR = {bfar:#010x}\r\n"
     );
-    log::error!(
-        "{name}: PC = {pc:#010x}, LR = {lr:#010x}, xPSR = {xpsr:#010x}, SP = {:#010x}, task = {task:?}",
+    let _ = write!(
+        con,
+        "PC = {pc:#010x}, LR = {lr:#010x}, xPSR = {xpsr:#010x}, SP = {:#010x}, task = {task:?}\r\n",
         frame as usize
     );
 
     if hfsr & (1 << 30) != 0 {
-        log::error!("{name}: a configurable fault was escalated to HardFault (HFSR.FORCED).");
+        let _ = write!(
+            con,
+            "A configurable fault was escalated to HardFault (HFSR.FORCED).\r\n"
+        );
     }
 
     if stkof {
-        log::error!("{name}: stack overflow (UFSR.STKOF).");
+        let _ = write!(con, "Stack overflow (UFSR.STKOF).\r\n");
     }
 
     awkernel_lib::delay::wait_forever();

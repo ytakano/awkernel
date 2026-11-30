@@ -67,6 +67,16 @@ unsafe fn unsafe_puts(data: &str) {
     CmsdkUart::new(DEVADDR.load(Ordering::Relaxed)).write_bytes(data);
 }
 
+/// Write to the console without any lock, for fatal errors.
+pub struct UnsafeConsole;
+
+impl Write for UnsafeConsole {
+    fn write_str(&mut self, s: &str) -> core::fmt::Result {
+        unsafe { unsafe_puts(s) };
+        Ok(())
+    }
+}
+
 /// Initialize the UART and register `unsafe_puts()` for early messages.
 pub fn init_port(base: usize, clock: u32) {
     CmsdkUart::new(base).init(clock, 115200);
