@@ -186,7 +186,11 @@ pub(super) fn create_thread(
     entry: extern "C" fn(usize) -> !,
     arg: usize,
 ) -> Result<PtrWorkerThreadContext, &'static str> {
-    PtrWorkerThreadContext::with_stack_and_entry(1024 * 1024 * 2, entry, arg)
+    PtrWorkerThreadContext::with_stack_and_entry(
+        awkernel_lib::config::get_thread_stack_size(),
+        entry,
+        arg,
+    )
 }
 
 /// Make `thread` pooled.

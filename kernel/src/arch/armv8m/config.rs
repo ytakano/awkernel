@@ -34,5 +34,23 @@ pub const SYSTIMER0_IRQ: u16 = 3;
 /// The frequency of the system counter (Hz).
 pub const SYSCOUNTER_FREQUENCY: u32 = 32_000_000;
 
-/// The maximum size of the primary heap.
+// Memory sizes of the board.
+//
+// QEMU `mps3-an547` has 2 GiB of DDR, which holds the kernel, the stacks,
+// and the heaps. A board with less memory must reduce these sizes. The
+// sizes of the boot stack (the stack of the first thread, which runs the
+// primary CPU's `main()`) and of the exception stack (MSP) are defined in
+// the linker script (`kernel/ld/armv8m-mps3-an547.lds`).
+
+/// The size of the backup heap, which is used when the primary heap is
+/// exhausted.
+pub const BACKUP_HEAP_SIZE: usize = 64 * 1024 * 1024;
+
+/// The maximum size of the primary heap. The primary heap takes the rest of
+/// the memory after the backup heap, up to this size.
 pub const MAX_PRIMARY_HEAP_SIZE: usize = 512 * 1024 * 1024;
+
+/// The size of the stack of a thread for preemption, which is allocated
+/// from the heap. Every task may run on such a thread, so this should be as
+/// large as the boot stack.
+pub const THREAD_STACK_SIZE: usize = 2 * 1024 * 1024;

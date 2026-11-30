@@ -3,7 +3,7 @@
 //! `reset_handler` calls `kernel_main()` in Thread mode on PSP with PRIMASK = 1.
 
 use super::{config::*, console};
-use crate::{config::BACKUP_HEAP_SIZE, kernel_info::KernelInfo};
+use crate::kernel_info::KernelInfo;
 use alloc::boxed::Box;
 use awkernel_lib::{
     arch::armv8m::{nvic::Nvic, sse_timer},

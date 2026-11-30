@@ -1,7 +1,9 @@
 #[cfg(not(feature = "std"))]
 pub use crate::arch::config::*;
 
-/// Backup Heap size is 64 MiB
+/// Backup Heap size is 64 MiB.
+/// Armv8-M defines it for each board in `arch::armv8m::config`.
+#[cfg(not(feature = "armv8m"))]
 #[allow(dead_code)]
 pub const BACKUP_HEAP_SIZE: usize = 64 * 1024 * 1024;
 
@@ -20,4 +22,7 @@ pub unsafe fn init() {
         awkernel_lib::config::set_stack_size(STACK_SIZE);
         awkernel_lib::config::set_stack_start(STACK_START);
     }
+
+    #[cfg(feature = "armv8m")]
+    awkernel_lib::config::set_thread_stack_size(THREAD_STACK_SIZE);
 }
