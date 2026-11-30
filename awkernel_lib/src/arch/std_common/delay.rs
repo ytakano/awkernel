@@ -12,6 +12,8 @@ static mut TIME_START: libc::timespec = libc::timespec {
 impl Delay for super::StdCommon {
     fn wait_interrupt() {}
 
+    fn wait_interrupt_atomic() {}
+
     fn wait_microsec(usec: u64) {
         let tv_sec = usec / 1_000_000;
         let usec = usec - (tv_sec * 1_000_000);

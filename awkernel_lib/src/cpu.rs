@@ -156,13 +156,22 @@ pub fn num_cpu() -> usize {
     NUM_CPU.load(Ordering::Relaxed)
 }
 
+/// Return `true` if the system runs on a single CPU.
+///
+/// With a single CPU, CPU 0 is both the primary core and the only worker
+/// (see [`first_worker`]), and time keeping is driven by timer interrupts
+/// instead of the dedicated primary core.
+#[inline(always)]
+pub fn is_single_cpu() -> bool {
+    num_cpu() == 1
+}
+
 /// Verify the CPU count invariant during kernel initialization.
 ///
-/// Awkernel reserves CPU 0 as the primary core and runs tasks on the worker
-/// cores `1..num_cpu()`, so it requires at least two CPUs: with a single CPU
-/// there is no worker core and no task can ever be scheduled. This panics if
-/// the invariant does not hold, making `num_cpu() >= 2` a guarantee for the
-/// rest of the kernel.
+/// With two or more CPUs, Awkernel reserves CPU 0 as the primary core and
+/// runs tasks on the worker cores `1..num_cpu()`. With a single CPU, CPU 0 is
+/// both the primary core and the only worker. This panics if there is no CPU
+/// or `num_cpu()` exceeds [`NUM_MAX_CPU`].
 ///
 /// Must be called on the primary CPU after [`set_num_cpu`].
 pub fn sanity_check() {
@@ -172,10 +181,17 @@ pub fn sanity_check() {
         "num_cpu() = {n} exceeds NUM_MAX_CPU = {NUM_MAX_CPU}; rebuild with a larger AWKERNEL_NUM_MAX_CPU"
     );
     assert!(
-        n >= 2,
-        "Awkernel requires at least 2 CPUs (primary core 0 plus at least one worker core), but num_cpu() = {n}"
+        n >= 1,
+        "Awkernel requires at least 1 CPU, but num_cpu() = 0"
     );
-    log::info!("cpu: {n} CPUs available ({} worker cores).", n - 1);
+
+    if n == 1 {
+        log::info!(
+            "cpu: 1 CPU available (single-CPU mode: CPU 0 is the primary core and the worker)."
+        );
+    } else {
+        log::info!("cpu: {n} CPUs available ({} worker cores).", n - 1);
+    }
 }
 
 pub trait SleepCpu {

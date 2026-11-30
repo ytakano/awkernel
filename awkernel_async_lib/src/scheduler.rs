@@ -20,6 +20,8 @@ use awkernel_lib::{
 #[cfg(not(feature = "std"))]
 use alloc::boxed::Box;
 
+pub mod timekeeper;
+
 mod clustered;
 mod edf;
 mod llft;
@@ -521,7 +523,7 @@ pub(crate) fn sleep_task(sleep_handler: Box<dyn FnOnce() + Send>, dur: Duration)
         guard.sleep_task(sleep_handler, dur);
     }
 
-    awkernel_lib::cpu::wake_cpu(0);
+    crate::scheduler::timekeeper::kick_timekeeper();
 }
 
 /// After reaching `next` time, `sleep_until_handler` will be invoked.
@@ -532,7 +534,7 @@ pub(crate) fn sleep_until_task(sleep_handler: Box<dyn FnOnce() + Send>, next: In
         guard.sleep_until_task(sleep_handler, next);
     }
 
-    awkernel_lib::cpu::wake_cpu(0);
+    crate::scheduler::timekeeper::kick_timekeeper();
 }
 
 /// Wake executable tasks up.

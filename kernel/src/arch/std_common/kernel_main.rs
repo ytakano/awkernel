@@ -59,11 +59,25 @@ fn join(thread: libc::pthread_t) {
     unsafe { libc::pthread_join(thread, null_mut()) };
 }
 
-/// Get the number of logical CPUs.
+/// Get the number of CPUs (threads) Awkernel uses.
+///
+/// This is the number of logical CPUs by default, and can be overridden by
+/// the `AWKERNEL_NUM_CPU` environment variable at run time,
+/// e.g. `AWKERNEL_NUM_CPU=1 make run-std` to run on a single CPU.
 fn nprocs() -> usize {
+    if let Ok(n) = std::env::var("AWKERNEL_NUM_CPU") {
+        match n.parse::<usize>() {
+            Ok(n) if (1..=awkernel_lib::cpu::NUM_MAX_CPU).contains(&n) => return n,
+            _ => panic!(
+                "AWKERNEL_NUM_CPU must be between 1 and {}, but it is {n:?}",
+                awkernel_lib::cpu::NUM_MAX_CPU
+            ),
+        }
+    }
+
     let result = unsafe { libc::sysconf(libc::_SC_NPROCESSORS_ONLN) };
     assert_ne!(result, 0);
-    result as usize
+    (result as usize).min(awkernel_lib::cpu::NUM_MAX_CPU)
 }
 
 // #[cfg(target_os = "linux")]

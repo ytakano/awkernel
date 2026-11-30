@@ -214,7 +214,9 @@ pub(super) unsafe fn init() {
     use alloc::boxed::Box;
 
     // Set-up timer interrupt.
-    if let Some(irq) = crate::timer::irq_id() {
+    // On a single CPU, the timer is owned by the time keeper, which registers
+    // its own handler.
+    if let Some(irq) = crate::timer::irq_id().filter(|_| !super::is_single_cpu()) {
         crate::interrupt::enable_irq(irq);
 
         let timer_callback = Box::new(|_irq| {
@@ -239,6 +241,12 @@ pub(super) fn wait_init() {
 
 #[inline(always)]
 pub fn reset_wakeup_timer() {
+    // On a single CPU, no IPI comes from other CPUs, and the timer is owned
+    // by the time keeper.
+    if super::is_single_cpu() {
+        return;
+    }
+
     let cpu_id = crate::cpu::cpu_id();
 
     let state = CPU_SLEEP_TAG[cpu_id].load(Ordering::Relaxed);

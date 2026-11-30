@@ -91,6 +91,10 @@ static VOLUNTARY_PREEMPT_FN: AtomicPtr<()> = AtomicPtr::new(empty as *mut ());
 
 static WAKEUP_IRQ: AtomicU16 = AtomicU16::new(!0);
 
+/// The function invoked when the wakeup IRQ arrives.
+/// It is used only on a single CPU (see [`set_wakeup_handler`]).
+static WAKEUP_FN: AtomicPtr<()> = AtomicPtr::new(empty as *mut ());
+
 fn empty() {}
 
 /// Return the list of IRQs and their handlers.
@@ -334,6 +338,10 @@ where
 pub fn handle_irq(irq: u16) {
     use crate::{heap, unwind::catch_unwind};
 
+    if irq == WAKEUP_IRQ.load(Ordering::Relaxed) {
+        call_wakeup_handler();
+    }
+
     let handlers = IRQ_HANDLERS.read();
     if let Some((name, handler)) = handlers.get(&irq) {
         // Use the primary allocator.
@@ -388,6 +396,10 @@ pub fn handle_irqs(is_task: bool) {
                 continue;
             }
 
+            if irq == WAKEUP_IRQ.load(Ordering::Relaxed) {
+                call_wakeup_handler();
+            }
+
             if let Some((_, handler)) = handlers.get(&irq) {
                 if let Err(err) = catch_unwind(|| {
                     handler(irq);
@@ -412,6 +424,22 @@ pub fn handle_irqs(is_task: bool) {
     // IPI sent during interrupt handlers will be ignored.
     // To notify the interrupt again, we setup a timer.
     crate::cpu::reset_wakeup_timer();
+}
+
+/// Set the function invoked when the wakeup IRQ arrives.
+///
+/// On a single CPU, no other CPU sends the wakeup IRQ, so the IRQ is used to
+/// defer work (e.g. time keeping) to an interrupt handler by sending it to
+/// the CPU itself. With two or more CPUs, this must not be called.
+pub fn set_wakeup_handler(handler: fn()) {
+    WAKEUP_FN.store(handler as *mut (), Ordering::Relaxed);
+}
+
+#[cfg(any(feature = "x86", feature = "aarch64"))]
+fn call_wakeup_handler() {
+    let ptr = WAKEUP_FN.load(Ordering::Relaxed);
+    let handler = unsafe { core::mem::transmute::<*mut (), fn()>(ptr) };
+    handler();
 }
 
 /// Handle preemption.

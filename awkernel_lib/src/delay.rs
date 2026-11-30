@@ -7,6 +7,21 @@ pub trait Delay {
     /// Wait interrupt.
     fn wait_interrupt();
 
+    /// Wait for an interrupt without losing one that becomes pending between
+    /// the caller's last check and the wait.
+    ///
+    /// This must be called with interrupts disabled. It waits until an
+    /// interrupt is pending, lets the pending interrupts be handled, and
+    /// returns with interrupts disabled again.
+    ///
+    /// The default implementation relies on `wfi` waking up on a pending
+    /// interrupt even if interrupts are masked (ARM and RISC-V).
+    fn wait_interrupt_atomic() {
+        Self::wait_interrupt();
+        crate::interrupt::enable();
+        crate::interrupt::disable();
+    }
+
     /// Wait microseconds.
     fn wait_microsec(usec: u64);
 
@@ -48,6 +63,13 @@ pub trait Delay {
 #[inline(always)]
 pub fn wait_interrupt() {
     ArchImpl::wait_interrupt();
+}
+
+/// Wait for an interrupt atomically with interrupts disabled.
+/// See [`Delay::wait_interrupt_atomic`].
+#[inline(always)]
+pub fn wait_interrupt_atomic() {
+    ArchImpl::wait_interrupt_atomic();
 }
 
 /// Wait microseconds.

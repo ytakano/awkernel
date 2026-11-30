@@ -81,6 +81,10 @@ fn main<Info: Debug>(kernel_info: KernelInfo<Info>) {
             SchedulerType::PrioritizedFIFO(31),
         );
 
+        if kernel_info.num_cpu == 1 {
+            run_single_cpu();
+        }
+
         PRIMARY_READY.store(true, Ordering::SeqCst);
 
         // Wait until all other CPUs have incremented NUM_CPU
@@ -163,6 +167,33 @@ fn main<Info: Debug>(kernel_info: KernelInfo<Info>) {
     awkernel_lib::cpu::wait_init_sleep();
 
     unsafe { task::run() }; // Execute tasks.
+}
+
+/// Run tasks on a single CPU.
+///
+/// CPU 0 is both the primary core and the only worker. Instead of the loop of
+/// the primary CPU, the time keeper is driven by the timer interrupt, the idle
+/// loop, and kicks (see `awkernel_async_lib::scheduler::timekeeper`).
+fn run_single_cpu() -> ! {
+    log::info!("Running on a single CPU.");
+
+    #[cfg(not(feature = "std"))]
+    {
+        // CPU 0 receives preemption requests from itself.
+        awkernel_lib::interrupt::enable_irq(config::PREEMPT_IRQ);
+    }
+
+    // Enable awkernel_lib::cpu::sleep_cpu() and awkernel_lib::cpu::wakeup_cpu().
+    unsafe { awkernel_lib::cpu::init_sleep() };
+
+    #[cfg(not(feature = "std"))]
+    unsafe {
+        awkernel_async_lib::scheduler::timekeeper::init()
+    };
+
+    unsafe { task::run() }; // Execute tasks.
+
+    unreachable!("task::run() never returns");
 }
 
 #[cfg(feature = "std")]

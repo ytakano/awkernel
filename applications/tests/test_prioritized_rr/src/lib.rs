@@ -10,7 +10,8 @@ pub async fn run() {
     wait_millisec(1000);
     log::debug!("test_prioritized_rr");
 
-    for i in 0..num_cpu() * 3 {
+    // At least 3 tasks of each priority, even on a single CPU.
+    for i in 0..num_cpu().max(2) * 3 {
         spawn(
             "infinite_loop".into(),
             async move {

@@ -34,6 +34,14 @@ impl Delay for super::X86 {
         unsafe { core::arch::asm!("hlt") };
     }
 
+    fn wait_interrupt_atomic() {
+        // `hlt` does not wake up on a pending interrupt if IF = 0.
+        // `sti` delays the recognition of interrupts until the next
+        // instruction completes, so no interrupt is taken between `sti` and
+        // `hlt` (interrupt shadow).
+        unsafe { core::arch::asm!("sti; hlt; cli") };
+    }
+
     fn wait_microsec(usec: u64) {
         let start = uptime();
         loop {
@@ -255,7 +263,9 @@ static MSG_END: i64 = i64::MIN + 3;
 ///
 /// This function must be called during the kernel initialization.
 pub unsafe fn synchronize_tsc(num_cpu: usize) {
-    if super::kvm::pvclock::available() {
+    // There is nothing to synchronize with a single CPU, and no other CPU
+    // sends `MSG_END` to CPU 0.
+    if num_cpu <= 1 || super::kvm::pvclock::available() {
         return;
     }
 

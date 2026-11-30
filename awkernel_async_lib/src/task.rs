@@ -1241,6 +1241,14 @@ pub fn run_main() {
         #[cfg(feature = "perf")]
         perf::start_kernel();
 
+        // On `std`, there is no timer interrupt. On a single CPU, evaluate the
+        // deadlines at every dispatch so that they are not delayed until the
+        // CPU becomes idle.
+        #[cfg(feature = "std")]
+        if awkernel_lib::cpu::is_single_cpu() {
+            scheduler::timekeeper::timekeep();
+        }
+
         let cpu_id = awkernel_lib::cpu::cpu_id();
         if scheduler::PREEMPTION_ENABLED && RUNNING[cpu_id].load(Ordering::Relaxed) == 0 {
             // Re-wake all preemption-pending tasks, because the preemption is no longer required.
@@ -1269,6 +1277,8 @@ pub fn run_main() {
 
                     info.update_last_executed();
                     drop(info);
+
+                    arm_time_quantum(&task);
 
                     unsafe { preempt::yield_and_pool(ctx) };
 
@@ -1319,6 +1329,8 @@ pub fn run_main() {
 
                 // This is unnecessary if the task is scheduled by PrioritizedFIFO. This remains for other schedulers.
                 RUNNING[cpu_id].store(task.id, Ordering::Relaxed);
+
+                arm_time_quantum(&task);
 
                 // Invoke a task.
                 catch_unwind(|| {
@@ -1417,8 +1429,34 @@ pub fn run_main() {
             #[cfg(feature = "perf")]
             perf::start_idle();
 
-            awkernel_lib::cpu::sleep_cpu(None);
+            if awkernel_lib::cpu::is_single_cpu() {
+                // There is no primary CPU dedicated to time keeping.
+                scheduler::timekeeper::idle();
+            } else {
+                awkernel_lib::cpu::sleep_cpu(None);
+            }
         }
+    }
+}
+
+/// On a single CPU, arm the time quantum of a PrioritizedRR task when it is
+/// dispatched.
+///
+/// The time keeper sets up the timer for the time quantum only if a
+/// PrioritizedRR task is running. A task dispatched without an enqueue
+/// (e.g. after the running task blocks) does not kick the time keeper, so
+/// the timer must be set up here. Otherwise, the task could run forever
+/// without rotating with the other tasks of the same priority.
+///
+/// This must be called after `update_last_executed()` of the task, with no
+/// lock of the scheduler held.
+#[inline(always)]
+fn arm_time_quantum(task: &Task) {
+    if scheduler::PREEMPTION_ENABLED
+        && awkernel_lib::cpu::is_single_cpu()
+        && matches!(task.scheduler_name(), SchedulerType::PrioritizedRR(_))
+    {
+        scheduler::timekeeper::timekeep();
     }
 }
 
