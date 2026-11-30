@@ -58,6 +58,10 @@ optional = true
 path = "../applications/tests/test_prioritized_rr"
 optional = true
 
+[dependencies.test_fp_preemption]
+path = "../applications/tests/test_fp_preemption"
+optional = true
+
 [dependencies.test_async_mutex]
 path = "../applications/tests/test_async_mutex"
 optional = true
@@ -127,6 +131,7 @@ test_rpi_hal = ["dep:test_rpi_hal"]
 test_graphics = ["dep:test_graphics"]
 test_prioritized_fifo = ["dep:test_prioritized_fifo"]
 test_prioritized_rr = ["dep:test_prioritized_rr"]
+test_fp_preemption = ["dep:test_fp_preemption"]
 test_async_mutex = ["dep:test_async_mutex"]
 test_measure_channel = ["dep:test_measure_channel"]
 test_measure_channel_heavy = ["dep:test_measure_channel_heavy"]

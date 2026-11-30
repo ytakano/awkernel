@@ -35,6 +35,9 @@ pub async fn run() -> Result<(), Cow<'static, str>> {
     #[cfg(feature = "test_prioritized_rr")]
     test_prioritized_rr::run().await; // test for prioritized_rr
 
+    #[cfg(feature = "test_fp_preemption")]
+    test_fp_preemption::run().await; // test for FP registers across preemptions
+
     #[cfg(feature = "test_async_mutex")]
     test_async_mutex::run().await; // test for async_mutex
 
