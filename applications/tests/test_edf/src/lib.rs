@@ -50,7 +50,7 @@ async fn test_global_edf() {
             sleep(Duration::from_millis(200)).await;
             let actual = cpu_id();
             let done = GLOBAL_FILLERS_DONE.load(Ordering::Relaxed);
-            if actual != 0 && done == 0 {
+            if awkernel_lib::cpu::is_worker(actual, num_cpu()) && done == 0 {
                 log::info!("global_edf: urgent preempted a filler on cpu {actual} [OK]");
             } else {
                 log::error!(
@@ -62,13 +62,13 @@ async fn test_global_edf() {
     )
     .await;
 
-    for i in 1..num_cpu() {
+    for i in awkernel_lib::cpu::worker_range(num_cpu()) {
         spawn(
             alloc::format!("global_filler{i}").into(),
             async move {
                 let actual = cpu_id();
-                if actual == 0 {
-                    log::error!("global_edf: filler {i} ran on cpu 0 [FAIL]");
+                if !awkernel_lib::cpu::is_worker(actual, num_cpu()) {
+                    log::error!("global_edf: filler {i} ran on non-worker cpu {actual} [FAIL]");
                 }
                 wait_microsec(1_000_000);
                 GLOBAL_FILLERS_DONE.fetch_add(1, Ordering::Relaxed);
@@ -80,11 +80,11 @@ async fn test_global_edf() {
 }
 
 /// Test 1: Verify tasks are pinned to their assigned cores.
-/// Spawns one periodic task per worker core (1..num_cpu()) with a
+/// Spawns one periodic task per worker core (`worker_range(num_cpu())`) with a
 /// single-core CPU set. Each task checks cpu_id() matches the assigned core.
 async fn test_core_pinning() {
     log::info!("=== test_core_pinning start ===");
-    for core in 1..num_cpu() {
+    for core in awkernel_lib::cpu::worker_range(num_cpu()) {
         spawn(
             alloc::format!("pinning_core{core}").into(),
             async move {
@@ -173,7 +173,7 @@ async fn test_empty_set_fallback() {
             async move {
                 for _ in 0..3 {
                     let actual = cpu_id();
-                    if actual != 0 && workers.contains(actual) {
+                    if workers.contains(actual) {
                         log::info!("empty_set_fallback: case {i} ran on worker cpu {actual} [OK]");
                     } else {
                         log::error!("empty_set_fallback: case {i} ran on cpu {actual} [FAIL]");

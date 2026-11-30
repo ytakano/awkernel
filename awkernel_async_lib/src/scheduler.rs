@@ -80,11 +80,12 @@ pub enum SchedulerType {
     /// Earliest Deadline First (EDF): `(relative_deadline, cpu_set)`.
     ///
     /// `cpu_set` is the set of cores the task may run on. It is normalized at
-    /// spawn time: CPU 0 (the primary core) and any out-of-range bits are
-    /// removed. If normalization leaves the set empty — e.g. an empty set, or
-    /// one naming only CPU 0 or out-of-range cores — the task is **not**
-    /// rejected; it falls back to all worker cores (`1..num_cpu()`) with a
-    /// warning.
+    /// spawn time: non-worker CPUs (CPU 0, the primary core, when there are
+    /// two or more CPUs) and any out-of-range bits are removed. If
+    /// normalization leaves the set empty — e.g. an empty set, or one naming
+    /// only non-worker or out-of-range cores — the task is **not** rejected;
+    /// it falls back to all worker cores (`awkernel_lib::cpu::worker_cpus()`)
+    /// with a warning.
     ///
     /// `CpuSet::all()` gives global EDF, and a one-core set gives
     /// partitioned EDF.
@@ -120,7 +121,7 @@ impl SchedulerType {
 
     /// Return the CPU affinity set for a clustered scheduler.
     ///
-    /// Returns `Some(set)` where `set` is the set of CPU cores (`1..num_cpu()`) the task
+    /// Returns `Some(set)` where `set` is the set of worker CPU cores (see `awkernel_lib::cpu::worker_cpus()`) the task
     /// may run on. Returns `None` for all other scheduler variants.
     pub const fn cpu_set(&self) -> Option<CpuSet> {
         match self {
@@ -549,7 +550,7 @@ pub fn wake_task() -> Option<Duration> {
     let mut quantum_wait: Option<Duration> = None;
 
     if PREEMPTION_ENABLED {
-        for cpu_id in 1..num_cpu() {
+        for cpu_id in awkernel_lib::cpu::worker_range(num_cpu()) {
             if let Some(task_id) = get_current_task(cpu_id) {
                 if let Some(SchedulerType::PrioritizedRR(_)) =
                     get_scheduler_type_by_task_id(task_id)

@@ -301,14 +301,17 @@ impl Tasks {
                 // Validate and normalise the CPU set before creating TaskInfo so that
                 // info.scheduler_type and task.cpu_set stay in sync.
                 let cpu_set = if let Some(set) = scheduler_type.cpu_set() {
-                    // CPU 0 is the primary core and cannot run clustered tasks.
-                    let masked = masked_workers(set, num_cpu());
+                    // Only worker CPUs can run clustered tasks. With two or more
+                    // CPUs, CPU 0 is the primary core and is not a worker.
+                    let num_cpus = num_cpu();
+                    let masked = masked_workers(set, num_cpus);
                     let normalized = if masked.is_empty() {
-                        // `cpu::sanity_check()` guarantees num_cpu() >= 2 at boot,
+                        // `cpu::sanity_check()` guarantees num_cpu() >= 1 at boot,
                         // so `all_workers(num_cpu())` below is always non-empty.
                         log::warn!(
-                            "The CPU set must contain at least one core between 1 and {}. Falling back to all worker cores. Given set: {:?}",
-                            num_cpu() - 1,
+                            "The CPU set must contain at least one core between {} and {}. Falling back to all worker cores. Given set: {:?}",
+                            awkernel_lib::cpu::first_worker(num_cpus),
+                            num_cpus - 1,
                             set
                         );
                         all_workers(num_cpu())
@@ -1654,7 +1657,7 @@ pub fn wake_workers() {
     // the clustered schedulers' run queues.
     let clustered_mask = crate::scheduler::clustered_queued_cpu_mask();
 
-    for i in 1..num_cpus {
+    for i in awkernel_lib::cpu::worker_range(num_cpus) {
         if clustered_mask.contains(i) {
             awkernel_lib::cpu::wake_cpu(i);
             continue;

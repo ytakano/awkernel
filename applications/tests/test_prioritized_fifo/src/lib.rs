@@ -12,7 +12,7 @@ use awkernel_lib::{cpu::num_cpu, delay::wait_millisec};
 pub async fn run() {
     wait_millisec(1000);
 
-    for i in 1..num_cpu() {
+    for i in awkernel_lib::cpu::worker_range(num_cpu()) {
         spawn(
             format!("low_priority {i}").into(),
             async move {

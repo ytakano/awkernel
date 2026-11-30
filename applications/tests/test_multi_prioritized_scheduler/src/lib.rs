@@ -10,7 +10,7 @@ use awkernel_lib::{
 
 pub async fn run() {
     wait_millisec(1000);
-    for i in 1..num_cpu() {
+    for i in awkernel_lib::cpu::worker_range(num_cpu()) {
         let sched_type = if i % 3 == 0 {
             SchedulerType::PrioritizedFIFO(0)
         } else if i % 3 == 1 {
@@ -31,7 +31,7 @@ pub async fn run() {
         .await;
     }
 
-    for i in 1..num_cpu() {
+    for i in awkernel_lib::cpu::worker_range(num_cpu()) {
         let sched_type = if i % 3 == 0 {
             SchedulerType::PrioritizedFIFO(1)
         } else if i % 3 == 1 {

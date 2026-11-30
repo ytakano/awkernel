@@ -62,15 +62,53 @@ static NUM_CPU: AtomicUsize = AtomicUsize::new(0);
 /// `CpuSet::empty().with(1).with(2)`.
 pub type CpuSet = affinity_btree_queue::CpuMask<CPU_SET_WORDS>;
 
-/// Return a new set keeping only the worker CPUs (`1..num_cpus`) of `set`.
-/// CPU 0 is the primary core and is always excluded.
-pub const fn masked_workers(set: CpuSet, num_cpus: usize) -> CpuSet {
-    set.masked_below(num_cpus).without(0)
+/// Return the ID of the first worker CPU.
+///
+/// With two or more CPUs, CPU 0 is the primary core dedicated to time keeping
+/// and waking workers up, and tasks run on the worker cores `1..num_cpus`.
+/// With a single CPU, CPU 0 is both the primary core and the only worker.
+#[inline(always)]
+pub const fn first_worker(num_cpus: usize) -> usize {
+    if num_cpus <= 1 {
+        0
+    } else {
+        1
+    }
 }
 
-/// Return the set of all worker CPUs (`1..num_cpus`).
+/// Return the range of the worker CPU IDs (`first_worker(num_cpus)..num_cpus`).
+#[inline(always)]
+pub const fn worker_range(num_cpus: usize) -> core::ops::Range<usize> {
+    first_worker(num_cpus)..num_cpus
+}
+
+/// Return `true` if `cpu_id` is a worker CPU.
+#[inline(always)]
+pub const fn is_worker(cpu_id: usize, num_cpus: usize) -> bool {
+    first_worker(num_cpus) <= cpu_id && cpu_id < num_cpus
+}
+
+/// Return a new set keeping only the worker CPUs of `set`.
+/// See [`first_worker`] for the definition of the worker CPUs.
+pub const fn masked_workers(set: CpuSet, num_cpus: usize) -> CpuSet {
+    let set = set.masked_below(num_cpus);
+    if first_worker(num_cpus) == 0 {
+        set
+    } else {
+        set.without(0)
+    }
+}
+
+/// Return the set of all worker CPUs.
+/// See [`first_worker`] for the definition of the worker CPUs.
 pub const fn all_workers(num_cpus: usize) -> CpuSet {
     masked_workers(CpuSet::all(), num_cpus)
+}
+
+/// Return the set of all worker CPUs of the running system.
+#[inline(always)]
+pub fn worker_cpus() -> CpuSet {
+    all_workers(num_cpu())
 }
 
 #[cfg(feature = "std")]
@@ -200,19 +238,42 @@ mod tests {
     }
 
     #[test]
-    fn all_workers_excludes_cpu0_and_sizes() {
-        // Only CPU 0 exists, so there is no worker core.
-        assert!(all_workers(1).is_empty());
+    fn single_cpu_is_worker() {
+        // Only CPU 0 exists, so it is both the primary and the only worker.
+        assert_eq!(cpus(all_workers(1)), [0]);
+        assert_eq!(first_worker(1), 0);
+        assert_eq!(worker_range(1), 0..1);
+        assert!(is_worker(0, 1));
+        assert!(!is_worker(1, 1));
 
-        // 64 and 65 are around the first word boundary, and 128 is two full
-        // words. Sizes exceeding `NUM_MAX_CPU` (configurable at compile time)
-        // are skipped.
+        let s = CpuSet::empty().with(0);
+        assert_eq!(cpus(masked_workers(s, 1)), [0]);
+    }
+
+    #[test]
+    fn worker_range_matches_all_workers() {
         for n in [1, 2, 4, 64, 65, 128] {
             if n > NUM_MAX_CPU {
                 continue;
             }
+            assert_eq!(cpus(all_workers(n)), worker_range(n).collect::<Vec<_>>());
+            for cpu in 0..n {
+                assert_eq!(is_worker(cpu, n), all_workers(n).contains(cpu));
+            }
+        }
+    }
 
-            // CPU 0 is never a worker, at any size.
+    #[test]
+    fn all_workers_excludes_cpu0_and_sizes() {
+        // 64 and 65 are around the first word boundary, and 128 is two full
+        // words. Sizes exceeding `NUM_MAX_CPU` (configurable at compile time)
+        // are skipped.
+        for n in [2, 4, 64, 65, 128] {
+            if n > NUM_MAX_CPU {
+                continue;
+            }
+
+            // CPU 0 is never a worker with two or more CPUs.
             assert_eq!(cpus(all_workers(n)), (1..n).collect::<Vec<_>>());
         }
     }
@@ -273,9 +334,13 @@ mod tests {
         // An already-normalized set is a fixed point. This is the invariant
         // `edf::wake_task` relies on (`masked_workers(s, n) != s`
         // is false for a valid set).
-        let n = if NUM_MAX_CPU < 64 { NUM_MAX_CPU } else { 64 };
-        let s = all_workers(n);
-        assert_eq!(masked_workers(s, n), s);
+        for n in [1, 2, 64] {
+            if n > NUM_MAX_CPU {
+                continue;
+            }
+            let s = all_workers(n);
+            assert_eq!(masked_workers(s, n), s);
+        }
 
         if NUM_MAX_CPU >= 4 {
             let s = CpuSet::empty().with(1).with(2);
