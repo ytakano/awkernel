@@ -372,8 +372,8 @@ pub fn handle_irq(irq: u16) {
 
     let _scope = HandlerScope::new();
 
-    if irq == WAKEUP_IRQ.load(Ordering::Relaxed) {
-        call_wakeup_handler();
+    if irq == WAKEUP_IRQ.load(Ordering::Relaxed) && catch_unwind(call_wakeup_handler).is_err() {
+        log::warn!("the wakeup handler has been panicked: irq = {irq}");
     }
 
     let handlers = IRQ_HANDLERS.read();
@@ -433,7 +433,9 @@ pub fn handle_irqs(is_task: bool) {
             let _scope = HandlerScope::new();
 
             if irq == WAKEUP_IRQ.load(Ordering::Relaxed) {
-                call_wakeup_handler();
+                if let Err(err) = catch_unwind(call_wakeup_handler) {
+                    log::warn!("the wakeup handler has been panicked\n{err:?}");
+                }
             }
 
             if let Some((_, handler)) = handlers.get(&irq) {

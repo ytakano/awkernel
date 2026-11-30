@@ -319,9 +319,34 @@ pub(crate) fn arm_time_quantum() {
 /// Returns the duration until the next deadline.
 #[cfg(not(feature = "std"))]
 pub fn timekeep() -> Option<Duration> {
+    /// Leave the time keeper even if `wake_task()` panics (a handler of a
+    /// sleeping task may panic). Then the next deadline is unknown, so the
+    /// timer is set up to run the time keeper again soon.
+    struct TimekeepGuard {
+        completed: bool,
+    }
+
+    impl Drop for TimekeepGuard {
+        fn drop(&mut self) {
+            IN_TIMEKEEP.store(false, Ordering::Relaxed);
+
+            if self.completed {
+                return;
+            }
+
+            if awkernel_lib::timer::is_timer_enabled() {
+                awkernel_lib::timer::reset(MIN_TIMER_DURATION);
+                deadline::set_timer(Some(MIN_TIMER_DURATION));
+            } else {
+                deadline::set_timer(None);
+            }
+        }
+    }
+
     let _int_guard = awkernel_lib::interrupt::InterruptGuard::new();
 
     IN_TIMEKEEP.store(true, Ordering::Relaxed);
+    let mut guard = TimekeepGuard { completed: false };
 
     let mut dur;
     let mut count = 0;
@@ -343,7 +368,8 @@ pub fn timekeep() -> Option<Duration> {
         }
     }
 
-    IN_TIMEKEEP.store(false, Ordering::Relaxed);
+    guard.completed = true;
+    drop(guard); // IN_TIMEKEEP = false
 
     if awkernel_lib::timer::is_timer_enabled() {
         match dur {
