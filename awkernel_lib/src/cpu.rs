@@ -4,10 +4,54 @@ use core::{
     time::Duration,
 };
 
-pub const NUM_MAX_CPU: usize = 512;
+/// Default value of [`NUM_MAX_CPU`].
+const DEFAULT_NUM_MAX_CPU: usize = 512;
+
+/// Upper limit of [`NUM_MAX_CPU`].
+const LIMIT_NUM_MAX_CPU: usize = 4096;
+
+/// The maximum number of CPUs Awkernel supports.
+///
+/// Per-CPU data structures are statically allocated arrays of this length.
+/// It is 512 by default, and can be changed at compile time through the
+/// `AWKERNEL_NUM_MAX_CPU` environment variable, e.g.
+/// `AWKERNEL_NUM_MAX_CPU=1 make std`, so that targets with a small amount of
+/// memory do not pay for CPUs they do not have.
+/// An invalid value (not a decimal number, 0, or greater than 4096) is a
+/// compile error.
+pub const NUM_MAX_CPU: usize = parse_num_max_cpu(option_env!("AWKERNEL_NUM_MAX_CPU"));
+
+const fn parse_num_max_cpu(value: Option<&str>) -> usize {
+    let Some(value) = value else {
+        return DEFAULT_NUM_MAX_CPU;
+    };
+
+    let bytes = value.as_bytes();
+    assert!(!bytes.is_empty(), "AWKERNEL_NUM_MAX_CPU must not be empty");
+
+    let mut n = 0;
+    let mut i = 0;
+    while i < bytes.len() {
+        let b = bytes[i];
+        assert!(
+            b.is_ascii_digit(),
+            "AWKERNEL_NUM_MAX_CPU must be a decimal number"
+        );
+        n = n * 10 + (b - b'0') as usize;
+        assert!(
+            n <= LIMIT_NUM_MAX_CPU,
+            "AWKERNEL_NUM_MAX_CPU must not exceed 4096"
+        );
+        i += 1;
+    }
+
+    assert!(n > 0, "AWKERNEL_NUM_MAX_CPU must be greater than 0");
+
+    n
+}
 
 /// Number of 64-bit words needed to represent a set of `NUM_MAX_CPU` CPUs.
-pub const CPU_SET_WORDS: usize = NUM_MAX_CPU / 64;
+pub const CPU_SET_WORDS: usize = NUM_MAX_CPU.div_ceil(64);
 
 static NUM_CPU: AtomicUsize = AtomicUsize::new(0);
 
@@ -86,6 +130,10 @@ pub fn num_cpu() -> usize {
 pub fn sanity_check() {
     let n = num_cpu();
     assert!(
+        n <= NUM_MAX_CPU,
+        "num_cpu() = {n} exceeds NUM_MAX_CPU = {NUM_MAX_CPU}; rebuild with a larger AWKERNEL_NUM_MAX_CPU"
+    );
+    assert!(
         n >= 2,
         "Awkernel requires at least 2 CPUs (primary core 0 plus at least one worker core), but num_cpu() = {n}"
     );
@@ -156,29 +204,25 @@ mod tests {
         // Only CPU 0 exists, so there is no worker core.
         assert!(all_workers(1).is_empty());
 
-        assert_eq!(cpus(all_workers(2)), [1]);
-        assert_eq!(cpus(all_workers(4)), [1, 2, 3]);
-
-        // Word boundary: num_cpus 64 keeps CPUs 1..=63 (CPU 0 dropped).
-        let w64 = all_workers(64);
-        assert_eq!(cpus(w64), (1..64).collect::<Vec<_>>());
-
-        // num_cpus 65 spills one bit (CPU 64) into the second word.
-        let w65 = all_workers(65);
-        assert_eq!(cpus(w65), (1..65).collect::<Vec<_>>());
-
-        // Two full words minus CPU 0.
-        let w128 = all_workers(128);
-        assert_eq!(cpus(w128), (1..128).collect::<Vec<_>>());
-
-        // CPU 0 is never a worker, at any size.
+        // 64 and 65 are around the first word boundary, and 128 is two full
+        // words. Sizes exceeding `NUM_MAX_CPU` (configurable at compile time)
+        // are skipped.
         for n in [1, 2, 4, 64, 65, 128] {
-            assert!(!all_workers(n).contains(0), "num_cpus={n}");
+            if n > NUM_MAX_CPU {
+                continue;
+            }
+
+            // CPU 0 is never a worker, at any size.
+            assert_eq!(cpus(all_workers(n)), (1..n).collect::<Vec<_>>());
         }
     }
 
     #[test]
     fn all_workers_iter_is_ascending_across_words() {
+        if NUM_MAX_CPU < 65 {
+            return;
+        }
+
         // The 63 -> 64 transition crosses the first word boundary.
         let v = cpus(all_workers(65));
         assert_eq!(v.first(), Some(&1));
@@ -191,18 +235,37 @@ mod tests {
 
     #[test]
     fn masked_workers_normalizes() {
-        // CPU 0 is stripped even when explicitly present.
-        let s = CpuSet::empty().with(0).with(1).with(2);
-        assert_eq!(cpus(masked_workers(s, 4)), [1, 2]);
+        if NUM_MAX_CPU >= 4 {
+            // CPU 0 is stripped even when explicitly present.
+            let s = CpuSet::empty().with(0).with(1).with(2);
+            assert_eq!(cpus(masked_workers(s, 4)), [1, 2]);
+        }
 
-        // Out-of-range CPUs are trimmed.
-        let s = CpuSet::empty().with(1).with(100);
-        assert_eq!(cpus(masked_workers(s, 4)), [1]);
+        if NUM_MAX_CPU > 100 {
+            // Out-of-range CPUs are trimmed.
+            let s = CpuSet::empty().with(1).with(100);
+            assert_eq!(cpus(masked_workers(s, 4)), [1]);
 
-        // Around a word boundary: with num_cpus=65, valid CPUs are 0..=64,
-        // so CPU 65 is out of range and dropped.
-        let s = CpuSet::empty().with(64).with(65);
-        assert_eq!(cpus(masked_workers(s, 65)), [64]);
+            // Around a word boundary: with num_cpus=65, valid CPUs are 0..=64,
+            // so CPU 65 is out of range and dropped.
+            let s = CpuSet::empty().with(64).with(65);
+            assert_eq!(cpus(masked_workers(s, 65)), [64]);
+        }
+    }
+
+    #[test]
+    fn num_max_cpu_parser() {
+        assert_eq!(parse_num_max_cpu(None), DEFAULT_NUM_MAX_CPU);
+        assert_eq!(parse_num_max_cpu(Some("1")), 1);
+        assert_eq!(parse_num_max_cpu(Some("96")), 96);
+        assert_eq!(parse_num_max_cpu(Some("4096")), LIMIT_NUM_MAX_CPU);
+    }
+
+    #[test]
+    fn cpu_set_covers_num_max_cpu() {
+        // `CPU_SET_WORDS` must not be 0 even if `NUM_MAX_CPU` is less than 64.
+        assert!(CPU_SET_WORDS >= 1);
+        assert!(CPU_SET_WORDS * 64 >= NUM_MAX_CPU);
     }
 
     #[test]
@@ -210,10 +273,13 @@ mod tests {
         // An already-normalized set is a fixed point. This is the invariant
         // `edf::wake_task` relies on (`masked_workers(s, n) != s`
         // is false for a valid set).
-        let s = all_workers(64);
-        assert_eq!(masked_workers(s, 64), s);
+        let n = if NUM_MAX_CPU < 64 { NUM_MAX_CPU } else { 64 };
+        let s = all_workers(n);
+        assert_eq!(masked_workers(s, n), s);
 
-        let s = CpuSet::empty().with(1).with(2);
-        assert_eq!(masked_workers(s, 4), s);
+        if NUM_MAX_CPU >= 4 {
+            let s = CpuSet::empty().with(1).with(2);
+            assert_eq!(masked_workers(s, 4), s);
+        }
     }
 }

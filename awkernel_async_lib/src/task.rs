@@ -473,7 +473,7 @@ pub fn inner_spawn(
 /// # Example
 ///
 /// ```
-/// if let Some(task_id) = awkernel_async_lib::task::get_current_task(1) { }
+/// if let Some(task_id) = awkernel_async_lib::task::get_current_task(0) { }
 /// ```
 #[inline(always)]
 pub fn get_current_task(cpu_id: usize) -> Option<u32> {

@@ -226,7 +226,7 @@ pub struct Talloc {
     backup: Allocator,
 
     /// bitmap for each CPU to decide which allocator to use
-    flags: [AtomicU32; NUM_MAX_CPU / 32],
+    flags: [AtomicU32; NUM_MAX_CPU.div_ceil(32)],
 
     primary_start: AtomicUsize,
     primary_size: AtomicUsize,
@@ -297,15 +297,15 @@ impl Default for Talloc {
 
 impl Talloc {
     pub const fn new() -> Self {
-        let flags = [0; NUM_MAX_CPU / 32];
+        let flags = [0; NUM_MAX_CPU.div_ceil(32)];
 
         Self {
             primary: Allocator::new(),
             backup: Allocator::new(),
             flags: unsafe {
                 transmute::<
-                    [i32; NUM_MAX_CPU / 32],
-                    [core::sync::atomic::AtomicU32; NUM_MAX_CPU / 32],
+                    [i32; NUM_MAX_CPU.div_ceil(32)],
+                    [core::sync::atomic::AtomicU32; NUM_MAX_CPU.div_ceil(32)],
                 >(flags)
             },
             primary_start: AtomicUsize::new(0),

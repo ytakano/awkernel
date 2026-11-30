@@ -8,7 +8,10 @@ struct SleepState {
     is_wake_up: bool,
 }
 
-static MUTEX_COND: [(std::sync::Mutex<SleepState>, std::sync::Condvar); NUM_MAX_CPU - 1] = array![_ => (std::sync::Mutex::new(SleepState{is_awake: true, is_wake_up: false}), std::sync::Condvar::new()); NUM_MAX_CPU - 1];
+// Indexed by the CPU ID. The entry of CPU 0 is unused, because the primary
+// CPU waits for events by epoll/select; the array still has `NUM_MAX_CPU`
+// entries so that it is not zero-sized when `NUM_MAX_CPU` is 1.
+static MUTEX_COND: [(std::sync::Mutex<SleepState>, std::sync::Condvar); NUM_MAX_CPU] = array![_ => (std::sync::Mutex::new(SleepState{is_awake: true, is_wake_up: false}), std::sync::Condvar::new()); NUM_MAX_CPU];
 
 pub(super) struct SleepCpuStd;
 
@@ -23,7 +26,7 @@ impl SleepCpu for SleepCpuStd {
         // So, it must not use `sleep()`.
         assert!(cpu_id > 0);
 
-        let (mtx, condvar) = &MUTEX_COND[cpu_id - 1];
+        let (mtx, condvar) = &MUTEX_COND[cpu_id];
 
         let mut guard = mtx.lock().expect("Error: Failed to lock mutex.");
         if guard.is_wake_up {
@@ -57,7 +60,7 @@ impl SleepCpu for SleepCpuStd {
             return true;
         }
 
-        let (mtx, condvar) = &MUTEX_COND[cpu_id - 1];
+        let (mtx, condvar) = &MUTEX_COND[cpu_id];
 
         let mut guard = mtx.lock().expect("Error: Failed to lock mutex.");
         if guard.is_awake {
