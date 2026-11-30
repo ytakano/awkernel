@@ -38,9 +38,9 @@ QEMU `mps3-an547` で Cortex-M55 上の awkernel が起動し、シェル、slee
 
 チェックリストの項目はすべて完了。既知の問題（§8）も解決済み。
 
-**この環境ではできないこと・判断が必要なこと（計画のチェックリスト外）**
-- 実機（または FVP）でのサイクル数計測: 手元に実機・FVP がない（QEMU TCG はサイクル精度がない。§7）。
-- `ehabi_unwind` を `unwinding` クレートへ upstream するか: fork・PR の作成は外部への公開になるので、判断待ち。
+**決定事項（2026-12-01）**
+- 実機（または FVP）でのサイクル数計測は見送る。手元に実機・FVP がなく、QEMU TCG はサイクル精度がないため、§7 の相対値と命令数による評価で判断を確定とする（方式 A を維持）。実機対応（非ゴール）の計画で改めて計測する。
+- `ehabi_unwind` は今は upstream せず、awkernel 内のクレートとして維持する。
 
 ---
 
@@ -448,7 +448,7 @@ QEMU `mps3-an547` で Cortex-M55 上の awkernel が起動し、シェル、slee
 - [x] 起動時に `FPCCR.LSPEN=0`（lazy stacking 無効、`ASPEN=1` は維持）。
   - **実装時に、FPCCR を設定する箇所と PendSV ハンドラの両方に、次の趣旨のコメントを必ず入れる**:
     「現状は単純化のため lazy stacking を無効化し、例外のたびに FP/MVE レジスタを即時保存している。lazy stacking を有効化する FPU 保存の最適化は今後実施予定。有効化する場合は、PendSV で偽フレームを積む前に FP 命令を実行して元フレームの s0–s15/FPSCR/VPR を確定させる処理が必要（plan/cortex_m55.md §3.2 参照）。」
-- [x] プリエンプション 1 回あたりのサイクル数を Phase 0 で確定したカウンタで計測し、方式 B 再検討の要否を判断。あわせて、FP を使わないタスクだけの構成でも割り込み 1 回あたりの拡張フレーム保存コストが乗ること（`context_switch` 後は FPCA=1。3.2）を計測する。→ §7.3。QEMU TCG ではサイクル数を測れない（`-icount` の固定 shift ではシステムカウンタが進まず起動しない）ので、相対値と命令数で評価した。方式 A 固有の追加分（PendSV 2 回とトランポリン）はプリエンプション全体に比べて小さく、方式 B への変更は不要と判断。サイクル数と拡張フレームのコストは実機または FVP で計測する（未）。
+- [x] プリエンプション 1 回あたりのサイクル数を Phase 0 で確定したカウンタで計測し、方式 B 再検討の要否を判断。あわせて、FP を使わないタスクだけの構成でも割り込み 1 回あたりの拡張フレーム保存コストが乗ること（`context_switch` 後は FPCA=1。3.2）を計測する。→ §7.3。QEMU TCG ではサイクル数を測れない（`-icount` の固定 shift ではシステムカウンタが進まず起動しない）ので、相対値と命令数で評価した。方式 A 固有の追加分（PendSV 2 回とトランポリン）はプリエンプション全体に比べて小さく、方式 B への変更は不要と判断。サイクル数と拡張フレームのコストの実機・FVP での計測は見送り（決定事項を参照）。
 - [x] `context_switch` の FP 保存: s16–s31 を無条件保存、FPCA は `Context` に持たせない。FPSCR は保存しない（決定。3.2）。VPR の扱いを決める。→ VPR は caller-saved として `context_switch` では保存しない（例外フレームには含まれる）。LLVM の AAPCS の callee-saved レジスタ（`CSR_AAPCS`: r4–r11, lr, d8–d15）にも VPR は含まれず、コンパイラは関数呼び出しをまたいで VPR を保持しない。FP 保持は新テスト `test_fp_preemption`（M55 と x86 で合格）で確認。
 - [x] PSPLIM: `Context::set_stack_limit`（デフォルト no-op）の追加、`context_switch` での切り替え（PSPLIM を 0 → SP 切り替え → 新 PSPLIM）、最初のワーカスレッドの下限設定。スタックをわざとあふれさせて、タスク名つきのログで停止することを確認（3.2）。（タスク ID を表示）
 - [x] プリエンプション系テストアプリ（GEDF, PrioritizedRR 等）の QEMU 実行。
@@ -460,7 +460,7 @@ QEMU `mps3-an547` で Cortex-M55 上の awkernel が起動し、シェル、slee
 - [x] ヒープサイズ（`BACKUP_HEAP_SIZE` 等）/ スタックサイズの arch・ボード別設定化（実機の小容量 SRAM を見据えて。`NUM_MAX_CPU` は Phase 1 で対応済み）。→ Armv8-M はボード設定（`kernel/src/arch/armv8m/config.rs`）に `BACKUP_HEAP_SIZE`・`MAX_PRIMARY_HEAP_SIZE`・`THREAD_STACK_SIZE` を置き、ブートスタックと MSP はリンカスクリプトで定義。スレッドのスタックサイズ（全アーキで 2MiB 固定だった）は `awkernel_lib::config::set_thread_stack_size()` で設定可能にした。mps3_an547 の値は変更なし（`test_fp_preemption` はスレッドスタック 4KiB でも動き、512B では STKOF で停止することを確認）。
 
 ### Phase 6: panic の unwind 対応（ARM EHABI）
-- [x] `unwinding` クレートに ARM EHABI 対応を純 Rust で追加（upstream への PR を目指す。マージまでは fork を git 依存で使用）。→ fork と PR は外部への公開を伴うので行わず、`unwinding` クレートと同じ API（`abi::{_Unwind_Backtrace, _Unwind_GetIP, UnwindContext, UnwindReasonCode}`、`panic::{begin_panic, catch_unwind}`）を持つ独立したクレート `ehabi_unwind` としてリポジトリ内に実装した（依存クレートなし）。upstream する場合は、このクレートを `unwinding` の arm 向け実装として移すことになる。
+- [x] `unwinding` クレートに ARM EHABI 対応を純 Rust で追加（upstream への PR を目指す。マージまでは fork を git 依存で使用）。→ fork と PR は外部への公開を伴うので行わず、`unwinding` クレートと同じ API（`abi::{_Unwind_Backtrace, _Unwind_GetIP, UnwindContext, UnwindReasonCode}`、`panic::{begin_panic, catch_unwind}`）を持つ独立したクレート `ehabi_unwind` としてリポジトリ内に実装した（依存クレートなし）。upstream する場合は、このクレートを `unwinding` の arm 向け実装として移すことになる。→ 今は upstream しないと決定（2026-12-01）。
   - `.ARM.exidx` 探索、コンパクト形式（pr0/pr1/pr2）の命令解釈、`_Unwind_RaiseException` / `_Unwind_Resume` / `_Unwind_Backtrace` / `_Unwind_VRS_*`。
   - EHABI 版 `rust_eh_personality`（std の `gcc.rs` を参考に移植）。
   - `_Unwind_Control_Block` ベースの `begin_panic` / `catch_unwind`。
@@ -545,7 +545,7 @@ QEMU TCG はサイクル精度がなく、時刻（システムカウンタ）�
 
 - 切り替え 1 回は、素の割り込みの約 75 倍。うち T1（`timekeep()`）が約 50µs で、残りの大半は `preemption()` 内のスケジューラ処理（Rust）。
 - 方式 A 固有の追加分は、PendSV 2 回（スタブ 17 命令 + `armv8m_pendsv` 61 命令、静的な数）とトランポリン（17 命令）に、例外の出入り 2 回分。全体に比べて小さく、方式 B に変えても大きな改善は見込めないので、方式 A を維持する。
-- FP 拡張フレーム: `context_switch` 後は FPCA=1 なので、FP を使わないタスクでも以後の例外で拡張フレーム（基本フレーム 8 ワード + s0–s15, FPSCR, VPR で 26 ワード）が即時保存される。基本フレームより 1 回の出入りで 18 ワードの保存・復元が増える。ハードウェアによるスタッキングは TCG の時間にも命令数にも正しく現れないので、実機または FVP で計測する（未）。
+- FP 拡張フレーム: `context_switch` 後は FPCA=1 なので、FP を使わないタスクでも以後の例外で拡張フレーム（基本フレーム 8 ワード + s0–s15, FPSCR, VPR で 26 ワード）が即時保存される。基本フレームより 1 回の出入りで 18 ワードの保存・復元が増える。ハードウェアによるスタッキングは TCG の時間にも命令数にも正しく現れない。実機・FVP での計測は見送り（§0 の決定事項）。
 
 ### 7.4 panic=unwind のサイズ（参考）
 
