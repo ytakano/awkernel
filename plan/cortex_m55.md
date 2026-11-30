@@ -33,10 +33,11 @@ QEMU `mps3-an547` で Cortex-M55 上の awkernel が起動し、シェル、slee
 19. mdbook の解説
 20. panic を再投入した際の `unreachable!()` の修正（`Task::enqueue`）
 21. ARM EHABI アンワインダ（`ehabi_unwind`）と panic の unwind 対応（Phase 6）
+22. 捕捉された panic の後にタスクが Panicked のまま残る不具合の修正（§8.1）
 
 **未実施（次の作業候補）**
 - 実機（または FVP）でのサイクル数計測（QEMU TCG はサイクル精度がない。§7）。
-- §8 の既知の問題（panic した RR タスクの後のスケジューリング）の調査。
+- x86_64 で、プールのスレッド上のタスクの panic のバックトレース中に制御がスタック上へ飛ぶ問題（§8.2。Cortex-M55 計画の範囲外、x86 の既存の問題）。
 - `ehabi_unwind` を `unwinding` クレートへ upstream するか（fork・PR の作成は外部への公開になるので未実施。判断待ち）。
 
 ---
@@ -574,16 +575,25 @@ Phase 6 の実装後（`ehabi_unwind` を含む実際のビルド）:
 
 ## 8. 既知の問題（2026-11-30）
 
-### 8.1 panic した RR タスクの後、上位のタスクがビジーな RR タスクをプリエンプトできない
+### 8.1 panic の後、上位のタスクがビジーな RR タスクをプリエンプトできない（解決済み）
 
-`test_panic_unwind` の「プリエンプトされた後のタスク内 panic」のケースで見つかった。アンワインダではなく、スケジューラの問題（AArch64 / x86_64 でも起きる）。
+`test_panic_unwind` で見つかった。アンワインダではなく、タスクの panic の扱いの問題（AArch64 / x86_64 でも起きる）。
 
-- 状況: PrioritizedRR のタスク P がビジーな RR タスク B とローテーションしている。P が panic すると、`panicking()` が P のスケジューラ種別を `Panicked` に変え、`preemption()` を呼ぶ。P の unwind が終わった後、B が走り続け、sleep から起きた PrioritizedFIFO のタスク（テスト本体）が B をプリエンプトしない。
-- 確認できたこと:
-  - `re_schedule` などが panic したタスクを元のスケジューラに再投入して `unreachable!()` で panic していた問題は修正した（`Task::enqueue`）。修正後も上記は残る。
-  - M55（1 CPU）: B を 500ms で終わるようにすると合格する。B を無期限ループにすると、テスト本体が戻らない。止まった時点で、タイマは 4ms ごとに発火し、キューには 2 タスク、`RUNNING` は 8。P の panic の後に別の panic は起きていない（gdb で `rust_begin_unwind` を監視して確認）ので、wake 経路での panic（例: 削除済みタスクの `get_task` による `unwrap`）で wake が失われているのではない。
-  - aarch64_virt: `-smp 1`/`-smp 4` とも、B を有限にすると合格する。
-  - x86_64: `-smp 1`/`-smp 4` とも、B を有限にしても、このケースで止まる（`enqueue` の修正の前から）。
-- 再現: `make x86_64 RELEASE=1 OPT="--release --features test_panic_unwind"`。M55 では `test_panic_unwind` の busy タスクの上限（500ms）を外す。
-- 調査の候補: `panicking()` 中の `preemption()` で P がプリエンプトされたときの `RUNNING` / current task の記録、Panicked スケジューラのタスクがプリエンプション保留になる経路、`invoke_preemption_tick` が current task の種別（Panicked）を見て RR の回転をしない経路。
+- 現象: panic を捕捉した後、sleep から起きた PrioritizedFIFO のタスク（テスト本体）が、ビジーな PrioritizedRR のタスクをプリエンプトしない。
+- 原因: panic ハンドラが呼ぶ `panicking()` は、panic が捕捉されるかどうかが分かる前に、実行中のタスクのスケジューラ種別を Panicked（最低優先度）に変える。
+  - タスクが自分で `catch_unwind` した panic（テストの drops / fp registers のケース）でも、そのタスクは Panicked のまま残り、以後の wake は Panicked スケジューラに入るので、ビジーな RR タスクがいる間は走れない。
+  - 割り込みハンドラ内の panic でも、割り込まれただけのタスクが Panicked になる。
+  - 直接の確認: 直接コンソールに出す計装で、テスト本体（タスク 1）の wake が一度も起きない（Panicked スケジューラに入っている）こと、テスト本体の `panicked()` が true で種別が Panicked であることを確認した。
+- 修正（`32f4a620`）:
+  - `panicking()` は元の種別を保存し、`awkernel_lib::unwind::catch_unwind` が panic を捕捉したときにフックで元に戻す。panic した文脈が続かない箇所（executor、割り込みディスパッチャ、スタック確保）は、フックを呼ばない `catch_unwind_raw` を使う。
+  - 割り込みディスパッチャはハンドラ実行中を記録し（`interrupt::is_handling_irq()`）、`panicking()` はその間は何もしない。
+  - あわせて、panic したタスクを元のスケジューラに再投入して `unreachable!()` になる問題も修正した（`53796f39`、`Task::enqueue`）。
+- 確認: `test_panic_unwind` に「自分で捕捉したタスクが Panicked にならない」項目を追加し、ビジータスクの自動終了（回避策）を外した。テスト本体がビジータスクをプリエンプトして止める。QEMU mps3-an547、aarch64_virt（`-smp 1`/`-smp 4`）で全項目合格。スモークテストに含む。
 
+### 8.2 x86_64: プールのスレッド上のタスクの panic で制御がスタック上へ飛ぶ（未解決、Cortex-M55 計画の範囲外）
+
+- 現象: x86_64（`-smp 1`/`-smp 4`）で `test_panic_unwind` の task のケースが進まない。panic ハンドラの `stack_trace()`（`unwinding` クレートの `_Unwind_Backtrace`）で 4 フレームを出力した後に止まる。止まった時点の RIP は `0x100001fe310` で、ブートスレッドのスタック領域（テスト本体の panic 時の RSP は `0x100001ff7xx`）を指し、RSP はヒープ上のスレッドスタック（`0x410047a1000`）。
+- 経緯: §8.1 の修正前から、x86_64 では「プリエンプトされたタスクの panic」のケースで止まっていた。§8.1 の修正でテスト本体が降格されなくなった結果、panic するタスクがプールのスレッドで動くようになり、より早いケースで現れるようになった。
+- 切り分け済み: panic ハンドラの unwind 中を割り込み禁止にしても止まる（プリエンプションが直接の原因ではない）。スレッドスタックを 8MiB にしても止まる（スタック不足ではない）。M55（`ehabi_unwind`）と aarch64（`unwinding`）では起きない。
+- 再現: `make x86_64 RELEASE=1 OPT="--release --features test_panic_unwind"` を `-smp 1` で起動。
+- 調査の候補: x86_64 の割り込み文脈で保存されたコンテキストへの、スレッド文脈（`panicking()` の `preemption()`）からの切り替え、プールのスレッドの入口（`entry_point`）の CFI。
