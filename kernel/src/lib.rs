@@ -191,9 +191,26 @@ fn run_single_cpu() -> ! {
         awkernel_async_lib::scheduler::timekeeper::init()
     };
 
+    // There is no loop of the primary CPU, so a task prints the table.
+    #[cfg(feature = "period-index-propagation")]
+    task::spawn(
+        "perf timestamp table".into(),
+        print_timestamp_table_periodically(),
+        SchedulerType::PrioritizedFIFO(31),
+    );
+
     unsafe { task::run() }; // Execute tasks.
 
     unreachable!("task::run() never returns");
+}
+
+/// Print the timestamp table of perf periodically.
+#[cfg(feature = "period-index-propagation")]
+async fn print_timestamp_table_periodically() -> task::TaskResult {
+    loop {
+        awkernel_async_lib::sleep(core::time::Duration::from_secs(PERF_PRINT_INTERVAL_SECS)).await;
+        awkernel_async_lib::task::perf::print_timestamp_table();
+    }
 }
 
 #[cfg(feature = "std")]
