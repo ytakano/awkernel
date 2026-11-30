@@ -7,6 +7,14 @@ impl Delay for ArmV8M {
         unsafe { core::arch::asm!("wfi") };
     }
 
+    fn wait_interrupt_atomic() {
+        // `wfi` wakes up on a pending interrupt even if PRIMASK = 1.
+        // A pending interrupt is guaranteed to be taken after `cpsie i` only
+        // once a context synchronization event has occurred, so `isb` is
+        // required before `cpsid i`.
+        unsafe { core::arch::asm!("wfi", "cpsie i", "isb", "cpsid i") };
+    }
+
     fn wait_microsec(usec: u64) {
         let freq = sse_timer::frequency() as u64;
         if freq == 0 {

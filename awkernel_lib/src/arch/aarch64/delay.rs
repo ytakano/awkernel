@@ -9,6 +9,14 @@ impl Delay for super::AArch64 {
         unsafe { core::arch::asm!("wfi") };
     }
 
+    fn wait_interrupt_atomic() {
+        // `wfi` wakes up on a pending interrupt even if PSTATE.I = 1.
+        // A pending interrupt is guaranteed to be taken after unmasking only
+        // once a context synchronization event has occurred, so `isb` is
+        // required before masking again.
+        unsafe { core::arch::asm!("wfi", "msr daifclr, #0b0010", "isb", "msr daifset, #0b0010") };
+    }
+
     fn wait_microsec(usec: u64) {
         let frq = super::utils::cntfrq_el0::get();
         let t = super::utils::cntvct_el0::get();

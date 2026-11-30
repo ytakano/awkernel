@@ -15,7 +15,10 @@ pub trait Delay {
     /// returns with interrupts disabled again.
     ///
     /// The default implementation relies on `wfi` waking up on a pending
-    /// interrupt even if interrupts are masked (ARM and RISC-V).
+    /// interrupt even if interrupts are masked, and on a pending interrupt
+    /// being taken right after interrupts are enabled (RISC-V).
+    /// An architecture that needs a context synchronization event to take
+    /// the pending interrupt (ARM) must override this.
     fn wait_interrupt_atomic() {
         Self::wait_interrupt();
         crate::interrupt::enable();
