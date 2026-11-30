@@ -22,6 +22,12 @@ use alloc::boxed::Box;
 
 pub mod timekeeper;
 
+/// Return the time quantum of PrioritizedRR.
+#[inline(always)]
+pub(crate) const fn rr_time_quantum() -> Duration {
+    prioritized_rr::SCHEDULER.time_quantum()
+}
+
 mod clustered;
 mod edf;
 mod llft;
@@ -517,13 +523,17 @@ impl SleepingTasks {
 /// After `dur` time, `sleep_handler` will be invoked.
 /// `dur` is microseconds.
 pub(crate) fn sleep_task(sleep_handler: Box<dyn FnOnce() + Send>, dur: Duration) {
+    // Take the time before the registration, so that this is no later than
+    // the registered deadline.
+    let deadline = Instant::now() + dur;
+
     {
         let mut node = MCSNode::new();
         let mut guard = SLEEPING.lock(&mut node);
         guard.sleep_task(sleep_handler, dur);
     }
 
-    crate::scheduler::timekeeper::kick_timekeeper();
+    crate::scheduler::timekeeper::kick_timekeeper_by(deadline);
 }
 
 /// After reaching `next` time, `sleep_until_handler` will be invoked.
@@ -534,7 +544,7 @@ pub(crate) fn sleep_until_task(sleep_handler: Box<dyn FnOnce() + Send>, next: In
         guard.sleep_until_task(sleep_handler, next);
     }
 
-    crate::scheduler::timekeeper::kick_timekeeper();
+    crate::scheduler::timekeeper::kick_timekeeper_by(next);
 }
 
 /// Wake executable tasks up.

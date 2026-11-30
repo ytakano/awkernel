@@ -68,7 +68,7 @@ impl Scheduler for PrioritizedFIFOScheduler {
             // Every enqueue goes through this function, including the re-wakes
             // that bypass `ArcWake::wake`, so notify the primary CPU here to
             // wake an idle worker.
-            crate::scheduler::timekeeper::kick_timekeeper();
+            crate::scheduler::timekeeper::kick_timekeeper_on_enqueue();
         }
     }
 

@@ -83,7 +83,7 @@ impl<O: ClusteredOrdering> Scheduler for ClusteredScheduler<O> {
             // Every enqueue goes through this function, including the re-wakes
             // that bypass `ArcWake::wake`, so notify the primary CPU here to
             // wake an idle worker in the set.
-            crate::scheduler::timekeeper::kick_timekeeper();
+            crate::scheduler::timekeeper::kick_timekeeper_on_enqueue();
         }
     }
 

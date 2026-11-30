@@ -73,7 +73,7 @@ impl Scheduler for PrioritizedRRScheduler {
             // Every enqueue goes through this function, including the re-wakes
             // that bypass `ArcWake::wake`, so notify the primary CPU here to
             // wake an idle worker.
-            crate::scheduler::timekeeper::kick_timekeeper();
+            crate::scheduler::timekeeper::kick_timekeeper_on_enqueue();
         }
     }
 
@@ -144,6 +144,12 @@ pub static SCHEDULER: PrioritizedRRScheduler = PrioritizedRRScheduler {
 };
 
 impl PrioritizedRRScheduler {
+    /// Return the time quantum.
+    #[inline(always)]
+    pub(crate) const fn time_quantum(&self) -> Duration {
+        Duration::from_micros(self.interval)
+    }
+
     /// Rotate the PrioritizedRR task `task_id` running on `cpu_id` if it has
     /// used up its time quantum.
     ///

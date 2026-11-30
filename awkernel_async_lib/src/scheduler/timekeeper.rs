@@ -18,6 +18,32 @@
 //! A kick must never call [`timekeep()`] inline, because kicks are issued
 //! with locks held that [`timekeep()`] may take
 //! (e.g. `GLOBAL_WAKE_GET_MUTEX` and `SLEEPING`).
+//!
+//! # Suppressing Kicks on a Single CPU
+//!
+//! A kick costs an interrupt and a run of [`timekeep()`], and most kicks
+//! find nothing to do (e.g. every enqueue of a channel message kicks).
+//! So, on a single CPU, the time keeper records when the one-shot timer
+//! fires, and a kick is issued only if the timer would fire too late:
+//!
+//! - A new sleep deadline kicks only if it is earlier than the timer
+//!   ([`kick_timekeeper_by()`]).
+//! - An enqueue kicks only if a PrioritizedRR task is running, and the timer
+//!   does not fire by the end of its time quantum
+//!   ([`kick_timekeeper_on_enqueue()`]). The run queues affect the time keeper
+//!   only through the time quantum, which matters only while a PrioritizedRR
+//!   task is running.
+//! - A PrioritizedRR task dispatched by `run_main()` runs the time keeper only
+//!   if a task is queued and the timer does not fire by the end of its time
+//!   quantum ([`arm_time_quantum()`]).
+//!
+//! The timer may fire earlier than necessary; [`timekeep()`] then re-arms it.
+//! The invariant is that the timer fires no later than the earliest sleep
+//! deadline and, while a PrioritizedRR task is running and a task is queued,
+//! the end of its time quantum. A pending kick counts as a timer that fires
+//! now.
+//!
+//! With two or more CPUs, every kick wakes the primary CPU up as before.
 
 use core::time::Duration;
 
@@ -41,23 +67,128 @@ static IN_TIMEKEEP: AtomicBool = AtomicBool::new(false);
 #[cfg(not(feature = "std"))]
 static KICKED: AtomicBool = AtomicBool::new(false);
 
+/// Deadlines on a single CPU, in microseconds of `uptime()`.
+///
+/// They are accessed only by CPU 0 with interrupts disabled, so they need no
+/// lock. 64-bit atomics are not available on 32-bit targets, so a deadline
+/// is stored in 32 bits and compared by wrapping arithmetic. A deadline
+/// further than [`MAX_TRACKED_US`](deadline::MAX_TRACKED_US) is not tracked,
+/// which is always safe: an untracked timer never suppresses a kick.
+#[cfg(not(feature = "std"))]
+mod deadline {
+    use core::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+    use core::time::Duration;
+
+    /// Deadlines further than this from now are not tracked (about 17 min.).
+    pub(super) const MAX_TRACKED_US: u64 = 1 << 30;
+
+    /// `true` if the one-shot timer is set, or a kick is pending.
+    static TIMER_SET: AtomicBool = AtomicBool::new(false);
+
+    /// When the one-shot timer fires (no earlier than the actual time).
+    static TIMER_AT: AtomicU32 = AtomicU32::new(0);
+
+    /// `true` if a PrioritizedRR task was dispatched last.
+    static QUANTUM_SET: AtomicBool = AtomicBool::new(false);
+
+    /// When the time quantum of the PrioritizedRR task dispatched last ends.
+    static QUANTUM_END: AtomicU32 = AtomicU32::new(0);
+
+    #[inline(always)]
+    pub(super) fn now_us() -> u64 {
+        awkernel_lib::delay::uptime()
+    }
+
+    #[inline(always)]
+    fn duration_us_ceil(dur: Duration) -> u64 {
+        let ns = dur.as_nanos();
+        ns.div_ceil(1000).min(u64::MAX as u128) as u64
+    }
+
+    /// Record that the timer fires after `dur` from now, or is disabled.
+    ///
+    /// This must be called after the timer is set up, so that the recorded
+    /// time is no earlier than the actual one.
+    pub(super) fn set_timer(dur: Option<Duration>) {
+        match dur {
+            Some(dur) => {
+                let dur = duration_us_ceil(dur);
+                if dur < MAX_TRACKED_US {
+                    TIMER_AT.store(now_us().wrapping_add(dur) as u32, Ordering::Relaxed);
+                    TIMER_SET.store(true, Ordering::Relaxed);
+                } else {
+                    TIMER_SET.store(false, Ordering::Relaxed);
+                }
+            }
+            None => TIMER_SET.store(false, Ordering::Relaxed),
+        }
+    }
+
+    /// Record that a kick is pending, which runs the time keeper now.
+    pub(super) fn set_kick_pending() {
+        TIMER_AT.store(now_us() as u32, Ordering::Relaxed);
+        TIMER_SET.store(true, Ordering::Relaxed);
+    }
+
+    /// Return `true` if the timer fires no later than `t`.
+    pub(super) fn timer_fires_by(t: u64) -> bool {
+        if !TIMER_SET.load(Ordering::Relaxed) {
+            return false;
+        }
+
+        let now = now_us();
+        if t > now && t - now >= MAX_TRACKED_US {
+            // The timer is tracked, so it fires earlier than `t`.
+            return true;
+        }
+
+        // Both are within about 2^30 us from now.
+        let diff = (t as u32).wrapping_sub(TIMER_AT.load(Ordering::Relaxed)) as i32;
+        diff >= 0
+    }
+
+    /// Record the start of the time quantum of a PrioritizedRR task, or that
+    /// a task of another scheduler is dispatched (`quantum` is `None`).
+    pub(super) fn set_quantum(start_us: u64, quantum: Option<Duration>) {
+        match quantum {
+            Some(q) => {
+                // Truncating the end is safe: it only makes kicks more likely.
+                let end = start_us.saturating_add(q.as_micros() as u64);
+                QUANTUM_END.store(end as u32, Ordering::Relaxed);
+                QUANTUM_SET.store(true, Ordering::Relaxed);
+            }
+            None => QUANTUM_SET.store(false, Ordering::Relaxed),
+        }
+    }
+
+    /// Return the end of the time quantum of the running PrioritizedRR task.
+    ///
+    /// This may return the end of a task that is no longer running, which is
+    /// safe: it only makes kicks more likely.
+    pub(super) fn quantum_end() -> Option<u64> {
+        if !QUANTUM_SET.load(Ordering::Relaxed) {
+            return None;
+        }
+
+        // Restore the upper bits from now. The quantum ends within
+        // 2^31 us from now.
+        let now = now_us();
+        let diff = QUANTUM_END.load(Ordering::Relaxed).wrapping_sub(now as u32) as i32;
+        Some(now.wrapping_add_signed(diff as i64))
+    }
+}
+
 /// Make the time keeper re-evaluate the deadlines.
 ///
-/// This must be called after registering a new deadline or enqueuing a task.
-/// It never runs the time keeper inline, so it can be called with any lock
-/// held and in an interrupt handler.
+/// This must be called after registering a new deadline or enqueuing a task,
+/// unless [`kick_timekeeper_by()`] or [`kick_timekeeper_on_enqueue()`] is
+/// used. It never runs the time keeper inline, so it can be called with any
+/// lock held and in an interrupt handler.
 #[inline]
 pub(crate) fn kick_timekeeper() {
     #[cfg(not(feature = "std"))]
     if awkernel_lib::cpu::is_single_cpu() {
-        if IN_TIMEKEEP.load(Ordering::Relaxed) {
-            // `timekeep()` evaluates the deadlines again before it returns.
-            KICKED.store(true, Ordering::Relaxed);
-        } else {
-            // Defer `timekeep()` to the wakeup IRQ handler.
-            let irq = awkernel_lib::interrupt::get_wakeup_irq();
-            awkernel_lib::interrupt::send_ipi(irq, awkernel_lib::cpu::cpu_id() as u32);
-        }
+        kick_single_cpu(None);
         return;
     }
 
@@ -65,6 +196,113 @@ pub(crate) fn kick_timekeeper() {
     // On `std`, this notifies `select::wait()` of CPU 0, which is the idle
     // wait of CPU 0 also on a single CPU.
     awkernel_lib::cpu::wake_cpu(0);
+}
+
+/// Make the time keeper re-evaluate the deadlines after registering a sleep
+/// deadline `deadline`.
+///
+/// On a single CPU, this does nothing if the timer fires by `deadline`.
+#[inline]
+pub(crate) fn kick_timekeeper_by(deadline: awkernel_lib::time::Instant) {
+    #[cfg(not(feature = "std"))]
+    if awkernel_lib::cpu::is_single_cpu() {
+        // Truncating is safe: an earlier deadline only makes a kick more likely.
+        kick_single_cpu(Some(deadline.uptime().as_micros() as u64));
+        return;
+    }
+
+    let _ = deadline;
+    kick_timekeeper();
+}
+
+/// Make the time keeper re-evaluate the deadlines after enqueuing a task.
+///
+/// On a single CPU, the run queues affect the time keeper only through the
+/// time quantum of a running PrioritizedRR task, so this kicks only if such
+/// a task may be running and the timer does not fire by the end of its time
+/// quantum.
+#[inline]
+pub(crate) fn kick_timekeeper_on_enqueue() {
+    #[cfg(not(feature = "std"))]
+    if awkernel_lib::cpu::is_single_cpu() {
+        let _int_guard = awkernel_lib::interrupt::InterruptGuard::new();
+        if let Some(end) = deadline::quantum_end() {
+            kick_single_cpu(Some(end));
+        }
+        return;
+    }
+
+    kick_timekeeper();
+}
+
+/// Kick the time keeper on a single CPU, unless the timer fires by `by`.
+#[cfg(not(feature = "std"))]
+fn kick_single_cpu(by: Option<u64>) {
+    let _int_guard = awkernel_lib::interrupt::InterruptGuard::new();
+
+    if IN_TIMEKEEP.load(Ordering::Relaxed) {
+        // `timekeep()` evaluates the deadlines again before it returns.
+        KICKED.store(true, Ordering::Relaxed);
+        return;
+    }
+
+    if let Some(by) = by {
+        if deadline::timer_fires_by(by) {
+            return;
+        }
+    }
+
+    // Defer `timekeep()` to the wakeup IRQ handler.
+    deadline::set_kick_pending();
+    let irq = awkernel_lib::interrupt::get_wakeup_irq();
+    awkernel_lib::interrupt::send_ipi(irq, awkernel_lib::cpu::cpu_id() as u32);
+}
+
+/// Record that a task is dispatched on CPU 0 at `start`, which is the start
+/// of its time quantum if it is a PrioritizedRR task (`quantum` is `Some`).
+///
+/// This is called by `TaskInfo::update_last_executed()`. It does nothing
+/// with two or more CPUs.
+#[inline]
+pub(crate) fn note_dispatch(start: awkernel_lib::time::Instant, quantum: Option<Duration>) {
+    #[cfg(not(feature = "std"))]
+    if awkernel_lib::cpu::is_single_cpu() {
+        let _int_guard = awkernel_lib::interrupt::InterruptGuard::new();
+        deadline::set_quantum(start.uptime().as_micros() as u64, quantum);
+    }
+
+    #[cfg(feature = "std")]
+    let _ = (start, quantum);
+}
+
+/// On a single CPU, arm the time quantum of a PrioritizedRR task dispatched
+/// by `run_main()`.
+///
+/// This runs the time keeper only if another task is queued and the timer
+/// does not fire by the end of the time quantum. If no task is queued, the
+/// next enqueue kicks the time keeper.
+///
+/// This must be called after `update_last_executed()` of the task, with no
+/// lock of the scheduler held.
+pub(crate) fn arm_time_quantum() {
+    #[cfg(not(feature = "std"))]
+    {
+        if crate::task::NUM_TASK_IN_QUEUE.load(core::sync::atomic::Ordering::Relaxed) == 0 {
+            return;
+        }
+
+        let covered = {
+            let _int_guard = awkernel_lib::interrupt::InterruptGuard::new();
+            matches!(deadline::quantum_end(), Some(end) if deadline::timer_fires_by(end))
+        };
+
+        if !covered {
+            timekeep();
+        }
+    }
+
+    #[cfg(feature = "std")]
+    timekeep();
 }
 
 /// Run the time keeper on a single CPU, and set up the one-shot timer for the
@@ -105,9 +343,19 @@ pub fn timekeep() -> Option<Duration> {
 
     if awkernel_lib::timer::is_timer_enabled() {
         match dur {
-            Some(d) => awkernel_lib::timer::reset(d.max(MIN_TIMER_DURATION)),
-            None => awkernel_lib::timer::disable(),
+            Some(d) => {
+                let d = d.max(MIN_TIMER_DURATION);
+                awkernel_lib::timer::reset(d);
+                deadline::set_timer(Some(d));
+            }
+            None => {
+                awkernel_lib::timer::disable();
+                deadline::set_timer(None);
+            }
         }
+    } else {
+        // Without a timer, the deadlines are polled. Never suppress kicks.
+        deadline::set_timer(None);
     }
 
     dur

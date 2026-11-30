@@ -219,6 +219,12 @@ impl TaskInfo {
     #[inline(always)]
     pub fn update_last_executed(&mut self) {
         self.last_executed_time = awkernel_lib::time::Instant::now();
+
+        // The task is dispatched. On a single CPU, the time keeper tracks
+        // the end of the time quantum of a PrioritizedRR task.
+        let quantum = matches!(self.scheduler_type, SchedulerType::PrioritizedRR(_))
+            .then(scheduler::rr_time_quantum);
+        scheduler::timekeeper::note_dispatch(self.last_executed_time, quantum);
     }
 
     #[inline(always)]
@@ -1454,7 +1460,7 @@ fn arm_time_quantum(task: &Task) {
         && awkernel_lib::cpu::is_single_cpu()
         && matches!(task.scheduler_name(), SchedulerType::PrioritizedRR(_))
     {
-        scheduler::timekeeper::timekeep();
+        scheduler::timekeeper::arm_time_quantum();
     }
 }
 
