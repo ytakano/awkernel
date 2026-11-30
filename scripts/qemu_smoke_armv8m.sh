@@ -97,7 +97,11 @@ run_case fp_preemption test_fp_preemption "test_fp_preemption: task" 40 120
 # handler, and in a task that has been preempted.
 # 8 cases: drops, no panic, nested, fp registers, caught in task, task, irq,
 # and preempted task.
-ALLOW_PANIC=1 run_case panic_unwind test_panic_unwind "[OK]" 8 60
+# (Whether `VAR=value function` keeps VAR after the call depends on the
+# shell, so set and reset it explicitly.)
+ALLOW_PANIC=1
+run_case panic_unwind test_panic_unwind "[OK]" 8 60
+ALLOW_PANIC=
 
 # panic=abort still boots.
 PANIC=abort
