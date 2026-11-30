@@ -16,6 +16,9 @@ pub const WAKEUP_IRQ: u16 = 127;
 /// CMSDK APB UART0.
 pub const UART0_BASE: usize = 0x4930_3000;
 
+/// The RX interrupt of UART0.
+pub const UART0_RX_IRQ: u16 = 34;
+
 /// The frequency of the clock of the UARTs (Hz).
 pub const UART_CLOCK: u32 = 25_000_000;
 

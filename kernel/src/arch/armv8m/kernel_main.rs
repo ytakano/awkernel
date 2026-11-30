@@ -40,7 +40,7 @@ pub unsafe extern "C" fn kernel_main() -> ! {
     heap::TALLOC.use_primary_then_backup();
 
     // Console and logger.
-    console::init(UART0_BASE);
+    console::init(UART0_BASE, UART0_RX_IRQ);
 
     log::info!(
         "Primary heap: start = {primary_start:#x}, size = {}MiB",

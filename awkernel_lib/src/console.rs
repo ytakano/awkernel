@@ -28,6 +28,16 @@ pub trait Console: Write + Send {
     /// Get IRQ#.
     fn irq_id(&self) -> u16;
 
+    /// Return `true` if the reception interrupt can be used: the IRQ of
+    /// `irq_id()` is raised when a byte is received after
+    /// `enable_recv_interrupt()`, and it is cleared by
+    /// `acknowledge_recv_interrupt()`.
+    ///
+    /// If `false` (the default), the console is polled.
+    fn has_recv_interrupt(&self) -> bool {
+        false
+    }
+
     /// Read a byte.
     fn get(&mut self) -> Option<u8>;
 
@@ -212,6 +222,16 @@ pub fn acknowledge_recv_interrupt() {
     if let Some(console) = c.as_mut() {
         console.acknowledge_recv_interrupt();
     }
+}
+
+/// Return `true` if the reception interrupt of the console can be used.
+/// See [`Console::has_recv_interrupt()`].
+pub fn has_recv_interrupt() -> bool {
+    let mut node = MCSNode::new();
+    let c = CONSOLE.console.lock(&mut node);
+    c.as_ref()
+        .as_ref()
+        .is_some_and(|console| console.has_recv_interrupt())
 }
 
 /// Get IRQ#.

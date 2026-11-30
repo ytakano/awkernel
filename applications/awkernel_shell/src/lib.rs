@@ -15,11 +15,43 @@ use awkernel_async_lib::{
 };
 use awkernel_lib::{console, sync::mutex::MCSNode, IS_STD};
 use blisp::{embedded, runtime::FFI};
-use core::time::Duration;
+use core::{
+    future::Future,
+    pin::Pin,
+    sync::atomic::{AtomicBool, Ordering},
+    task::{Context, Poll},
+    time::Duration,
+};
 use num_bigint::BigInt;
 use num_traits::ToPrimitive;
 
 const SERVICE_NAME: &str = "[Awkernel] shell";
+
+/// The interval of polling the console.
+const POLL_INTERVAL: Duration = Duration::from_millis(20);
+
+/// `true` if the console uses the reception interrupt.
+static USE_RECV_INTERRUPT: AtomicBool = AtomicBool::new(false);
+
+/// Set by the reception interrupt handler.
+static RECEIVED: AtomicBool = AtomicBool::new(false);
+
+/// A future that becomes ready when the reception interrupt is raised.
+///
+/// The interrupt handler wakes the shell task up, which polls this again.
+struct Received;
+
+impl Future for Received {
+    type Output = ();
+
+    fn poll(self: Pin<&mut Self>, _cx: &mut Context<'_>) -> Poll<()> {
+        if RECEIVED.swap(false, Ordering::Relaxed) {
+            Poll::Ready(())
+        } else {
+            Poll::Pending
+        }
+    }
+}
 
 pub fn init() {
     let task_id = task::spawn(
@@ -29,14 +61,29 @@ pub fn init() {
     );
 
     if let Some(irq) = awkernel_lib::console::irq_id() {
+        // If the console supports the reception interrupt, enable it, so
+        // that the shell wakes up as soon as a byte is received.
+        // Otherwise, the shell polls the console.
+        let use_irq = awkernel_lib::console::has_recv_interrupt();
+
         if awkernel_lib::interrupt::register_handler(
             irq,
             "serial port (awkernel_shell)".into(),
-            Box::new(move |_irq| task::wake(task_id)),
+            Box::new(move |_irq| {
+                if use_irq {
+                    awkernel_lib::console::acknowledge_recv_interrupt();
+                    RECEIVED.store(true, Ordering::Relaxed);
+                }
+                task::wake(task_id)
+            }),
         )
         .is_err()
         {
             log::warn!("Failed to initialize UART's interrupt handler.");
+        } else if use_irq {
+            USE_RECV_INTERRUPT.store(true, Ordering::Relaxed);
+            awkernel_lib::console::enable_recv_interrupt();
+            awkernel_lib::interrupt::enable_irq(irq);
         }
     }
 }
@@ -81,52 +128,60 @@ async fn console_handler() -> TaskResult {
 
     console::print("> ");
     loop {
-        if let Some(c) = console::get() {
-            if c == 0x08 || c == 0x7F || c == 0x15 {
-                // backspace, delete
-                if !line.is_empty() {
-                    if !IS_STD {
-                        console::put(0x08);
-                        console::put(b' ');
-                        console::put(0x08);
-                    }
-
-                    line.pop();
-                }
-                continue;
-            } else if c == b'\r' || c == b'\n' {
-                // newline
-                if line.is_empty() {
-                    console::print("\r\n> ");
-                    continue;
-                }
-
-                if let Ok(line_u8) = alloc::str::from_utf8(&line) {
-                    if !IS_STD {
-                        console::print("\r\n");
-                    }
-
-                    // Evaluate the line.
-                    eval(line_u8, &blisp_ctx);
-
-                    console::print("\r\n> ");
-                } else {
-                    console::print("Error: Input string is not UTF-8.");
-                }
-
-                line.clear();
+        // Process all the received bytes before waiting.
+        let Some(c) = console::get() else {
+            if USE_RECV_INTERRUPT.load(Ordering::Relaxed) {
+                // Wake up as soon as a byte is received. Polling remains as
+                // a fallback.
+                let _ = awkernel_async_lib::timeout(POLL_INTERVAL, Received).await;
             } else {
-                // normal character
+                sleep(POLL_INTERVAL).await;
+            }
+            continue;
+        };
 
+        if c == 0x08 || c == 0x7F || c == 0x15 {
+            // backspace, delete
+            if !line.is_empty() {
                 if !IS_STD {
-                    console::put(c); // echo back
+                    console::put(0x08);
+                    console::put(b' ');
+                    console::put(0x08);
                 }
 
-                line.push(c);
+                line.pop();
             }
-        }
+            continue;
+        } else if c == b'\r' || c == b'\n' {
+            // newline
+            if line.is_empty() {
+                console::print("\r\n> ");
+                continue;
+            }
 
-        sleep(Duration::from_millis(20)).await;
+            if let Ok(line_u8) = alloc::str::from_utf8(&line) {
+                if !IS_STD {
+                    console::print("\r\n");
+                }
+
+                // Evaluate the line.
+                eval(line_u8, &blisp_ctx);
+
+                console::print("\r\n> ");
+            } else {
+                console::print("Error: Input string is not UTF-8.");
+            }
+
+            line.clear();
+        } else {
+            // normal character
+
+            if !IS_STD {
+                console::put(c); // echo back
+            }
+
+            line.push(c);
+        }
     }
 }
 

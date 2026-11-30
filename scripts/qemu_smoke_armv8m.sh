@@ -13,14 +13,16 @@ KERNEL=target/thumbv8m.main-none-eabihf/release/awkernel
 LOG_DIR="${LOG_DIR:-$(mktemp -d)}"
 mkdir -p "$LOG_DIR"
 
-# run_case NAME FEATURES PATTERN COUNT TIMEOUT_SEC
+# run_case NAME FEATURES PATTERN COUNT TIMEOUT_SEC [INPUT]
 #   Pass if PATTERN appears COUNT times within TIMEOUT_SEC seconds.
+#   INPUT is sent to the serial port 3 seconds after the boot.
 run_case() {
     name=$1
     features=$2
     pattern=$3
     count=$4
     limit=$5
+    input=${6:-}
     log="$LOG_DIR/$name.log"
 
     echo "=== $name"
@@ -31,8 +33,9 @@ run_case() {
         make armv8m RELEASE=1
     fi
 
-    qemu-system-arm -M mps3-an547 -kernel "$KERNEL" -nographic \
-        -monitor none -serial stdio </dev/null >"$log" 2>&1 &
+    (sleep 3; printf '%s' "$input"; sleep "$limit") |
+        qemu-system-arm -M mps3-an547 -kernel "$KERNEL" -nographic \
+            -monitor none -serial stdio >"$log" 2>&1 &
     pid=$!
 
     result=timeout
@@ -57,6 +60,7 @@ run_case() {
         fi
     done
 
+    pkill -f "qemu-system-arm -M mps3-an547 -kernel $KERNEL" 2>/dev/null || true
     kill "$pid" 2>/dev/null || true
     wait "$pid" 2>/dev/null || true
 
@@ -69,8 +73,9 @@ run_case() {
     echo "--- $name: pass (${elapsed}s)"
 }
 
-# Boot up to the shell (timer, time keeper, and sleep).
-run_case boot "" "Start [Awkernel] shell." 1 30
+# Boot up to the shell (timer, time keeper, and sleep), and evaluate an
+# expression input to the shell (UART RX interrupt).
+run_case boot "" "83810205" 1 30 "$(printf '(* 12345 6789)\r')"
 
 # Without preemption: DAG (pubsub) and sleep.
 run_case dag_no_preempt "no_preempt,test_dag" "value=13 in reactor_node4" 1 60

@@ -10,12 +10,15 @@ use core::{
 const DATA: usize = 0x00;
 const STATE: usize = 0x04;
 const CTRL: usize = 0x08;
+const INTCLEAR: usize = 0x0C;
 const BAUDDIV: usize = 0x10;
 
 const STATE_TX_FULL: u32 = 1 << 0;
 const STATE_RX_FULL: u32 = 1 << 1;
 const CTRL_TX_EN: u32 = 1 << 0;
 const CTRL_RX_EN: u32 = 1 << 1;
+const CTRL_RX_INT_EN: u32 = 1 << 3;
+const INT_RX: u32 = 1 << 1;
 
 static DEVADDR: AtomicUsize = AtomicUsize::new(0);
 
@@ -44,6 +47,24 @@ impl CmsdkUart {
             }
             write_volatile((self.base + DATA) as *mut u32, c as u32);
         }
+    }
+
+    fn set_rx_interrupt(&self, enable: bool) {
+        unsafe {
+            let ctrl = read_volatile((self.base + CTRL) as *const u32);
+            let ctrl = if enable {
+                ctrl | CTRL_RX_INT_EN
+            } else {
+                ctrl & !CTRL_RX_INT_EN
+            };
+            write_volatile((self.base + CTRL) as *mut u32, ctrl);
+        }
+    }
+
+    /// Clear the RX interrupt. It is set when a byte is received, and stays
+    /// set until cleared, regardless of the received data.
+    fn clear_rx_interrupt(&self) {
+        unsafe { write_volatile((self.base + INTCLEAR) as *mut u32, INT_RX) };
     }
 
     fn get(&self) -> Option<u8> {
@@ -85,14 +106,18 @@ pub fn init_port(base: usize, clock: u32) {
 }
 
 /// Register the console. The logger is available after this.
-pub fn init(base: usize) {
+///
+/// `rx_irq` is the RX interrupt of the UART.
+pub fn init(base: usize, rx_irq: u16) {
     awkernel_lib::console::register_console(Box::new(Console {
         port: CmsdkUart::new(base),
+        rx_irq,
     }));
 }
 
 pub struct Console {
     port: CmsdkUart,
+    rx_irq: u16,
 }
 
 impl Write for Console {
@@ -107,12 +132,22 @@ impl awkernel_lib::console::Console for Console {
 
     fn disable(&mut self) {}
 
-    // TODO: use the RX interrupt. The shell polls the console for now.
-    fn enable_recv_interrupt(&mut self) {}
+    fn enable_recv_interrupt(&mut self) {
+        self.port.clear_rx_interrupt();
+        self.port.set_rx_interrupt(true);
+    }
 
-    fn disable_recv_interrupt(&mut self) {}
+    fn disable_recv_interrupt(&mut self) {
+        self.port.set_rx_interrupt(false);
+    }
 
-    fn acknowledge_recv_interrupt(&mut self) {}
+    fn acknowledge_recv_interrupt(&mut self) {
+        self.port.clear_rx_interrupt();
+    }
+
+    fn has_recv_interrupt(&self) -> bool {
+        true
+    }
 
     fn get(&mut self) -> Option<u8> {
         self.port.get()
@@ -123,7 +158,6 @@ impl awkernel_lib::console::Console for Console {
     }
 
     fn irq_id(&self) -> u16 {
-        // No interrupt is used.
-        u16::MAX
+        self.rx_irq
     }
 }
