@@ -116,7 +116,7 @@ rv64 = [
     #    "awkernel_drivers/rv64",
 ]
 std = ["awkernel_lib/std", "awkernel_async_lib/std", "dep:libc"]
-# Armv8-M Mainline (Cortex-M33/M55/M85). Panics abort (no ARM EHABI unwinder yet).
+# Armv8-M Mainline (Cortex-M33/M55/M85). Panics are unwound by `ehabi_unwind` (ARM EHABI) unless built with `-C panic=abort`.
 armv8m = [
     "awkernel_lib/armv8m",
     "awkernel_drivers/armv8m",

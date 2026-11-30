@@ -62,7 +62,7 @@ SECTIONS
         *(.rodata .rodata.*)
     } > DDR
 
-    /* Unwind tables of ARM EHABI. Panics abort for now, but keep them. */
+    /* Unwind tables of ARM EHABI, used by `ehabi_unwind` (unused with `-C panic=abort`). */
     .ARM.extab : { *(.ARM.extab* .gnu.linkonce.armextab.*) } > DDR
     .ARM.exidx : {
         __exidx_start = .;
