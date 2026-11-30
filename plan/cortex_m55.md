@@ -22,14 +22,19 @@ QEMU `mps3-an547` で Cortex-M55 上の awkernel が起動し、シェル、slee
 8. `test_fp_preemption` の追加
 9. README / CI の更新
 10. PendSV で偽フレームを積む前のスタック下限チェック
+11. 本計画書
+12. `test_rr_dispatch_quantum`（RR クォンタムのディスパッチ点アームの専用テスト）
+13. QEMU スモークテストの CI 化（`scripts/qemu_smoke_armv8m.sh`）
+14. キック抑止策 2・3（計測結果は §7）
+15. シングルコアの時刻管理と PendSV トランポリンの SPIN モデル
+16. `no_preempt` の no_std ビルド修正
+17. UART 受信割り込み
+18. ボード別のメモリサイズ設定
+19. mdbook の解説
 
 **未実施（次の作業候補）**
-- Phase 1: キック起因の T1 回数の計測と抑止策 2・3 の要否判断。CPU sleep/wake・スケジューラの仕様モデル（SPIN/TLA+）のシングルコア版と SPEC_TEST.md の更新。RR クォンタムのディスパッチ点アームの専用テスト。
-- Phase 2: panic=unwind 版とのサイズ比較。
-- Phase 3: `no_preempt` 構成での確認、T1 の最悪実行時間の計測、UART 受信割り込み（現状はポーリング）。
-- Phase 4: プリエンプション 1 回あたりのサイクル数と FP 拡張フレームのコスト計測、仕様モデルとの対応確認。
-- Phase 5: QEMU スモークテストの CI 化、`BACKUP_HEAP_SIZE`・スタックサイズのボード別設定、mdbook の解説。
 - Phase 6: ARM EHABI アンワインダ（panic の unwind 対応）。
+- 実機（または FVP）でのサイクル数計測（QEMU TCG はサイクル精度がない。§7）。
 
 ---
 
@@ -387,20 +392,20 @@ QEMU `mps3-an547` で Cortex-M55 上の awkernel が起動し、シェル、slee
 - [x] `sanity_check` 緩和、`kernel::main()` のシングルコア経路。
 - [x] `timekeep()` の切り出し、`kick_timekeeper()` の導入（`wake_cpu(0)` 呼び出し箇所の置き換え）、シングルコア時の T1/T2/T3 実装、自 CPU へのプリエンプション要求（3.1.1）。
 - [x] キックは self-IPI / pend のみとし、インライン実行しない。初期実装は毎回 pend し、抑止策 1（`timekeep()` 実行中は pend せず出口で再評価）だけ入れる（3.1.1「キックの制約とコスト」）。
-- [ ] キック起因の T1 回数と空振りの割合を計測し（チャネル / pubsub を多用するテストアプリで）、抑止策 2・3（enqueue 起因の dirty フラグ化、期限が早まった場合のみ pend）の要否を判断。
+- [x] キック起因の T1 回数と空振りの割合を計測し（チャネル / pubsub を多用するテストアプリで）、抑止策 2・3（enqueue 起因の dirty フラグ化、期限が早まった場合のみ pend）の要否を判断。→ チャネルの往復でキックの 99.97% が空振りで、実行時間の約 25%（RR では約 60%）を占めたので、抑止策 2・3 を実装した（§7.1）。実装は dirty フラグではなく「タイマの発火時刻を記録し、タイマが間に合わないときだけキックする」形にした（`timekeeper.rs` のモジュールドキュメント、mdbook の Single CPU 章）。ディスパッチ点アームも同じ条件で省略する。
 - [x] `Delay` にアトミック待機プリミティブを追加（x86 は `sti; hlt`、ARM / RISC-V は割り込み禁止のまま WFI）し、T2 で使う。
 - [x] シングルコア時は `sleep_cpu_no_std::init()` のタイマハンドラ登録を行わず、T1 ハンドラを kernel / `awkernel_async_lib` 側から登録する。
 - [x] CPU0 で `PREEMPT_IRQ` / タイマ IRQ を enable する。
 - [x] std のシングルコア経路: `SleepCpuStd` の `cpu_id > 0` 前提と `MUTEX_COND` の長さ、T2 を「`timekeep()` → `select::wait(dur)`」にする。
 - [x] シングルコア時は `sleep_cpu()` 復帰時のタイマ停止と `reset_wakeup_timer()` を行わない。
 - [x] `timekeep()` は返り値が 0 / タイマ最小分解能未満なら `wake_task()` を再実行し（回数上限つき、超えたら T1 を再 pend）、タイマに 0 を渡さない（3.1.1）。
-- [x] `run_main` のディスパッチ点で、PrioritizedRR タスクを取り出したら必ず `timekeep()` を呼ぶ（クォンタムのアーム。3.1.1）。（実装済み。下記の専用シナリオのテストは未作成。`test_prioritized_rr` の 1 CPU での均等なローテーションは確認済み）テスト: FIFO タスク実行中に RR タスクを 2 つ enqueue → FIFO タスクがブロック → RR タスクが yield しなくても 2 つが交互に回ること。
+- [x] `run_main` のディスパッチ点で、PrioritizedRR タスクを取り出したら必ず `timekeep()` を呼ぶ（クォンタムのアーム。3.1.1）。（実装済み。下記の専用シナリオのテストは未作成。`test_prioritized_rr` の 1 CPU での均等なローテーションは確認済み）テスト: FIFO タスク実行中に RR タスクを 2 つ enqueue → FIFO タスクがブロック → RR タスクが yield しなくても 2 つが交互に回ること。→ `test_rr_dispatch_quantum` を追加（M55、aarch64_virt と x86_64 の `-smp 1`/`-smp 4` で合格。アームを外すと M55 で失敗することも確認）。スモークテストに含む。
 - [x] `run_main` のディスパッチ点での期限チェック（std のシングルコア動作用、no_std でも安全網）。
 - [x] std ビルドで `num_cpu = 1` 起動オプションを追加し、既存のテストアプリ（`test_pubsub`, スケジューラ系テスト等）が通ることを確認。→ `AWKERNEL_NUM_CPU=1`。ビジーウェイトするテスト（`test_prioritized_rr`, `test_async_mutex`）は std にプリエンプションがないため 1 CPU では他タスクが止まる（仕様どおり）。
 - [x] x86_64 / AArch64（aarch64_virt）を QEMU `-smp 1` で起動し、self-IPI によるプリエンプションを含めて動作確認。→ x86 は 1 CPU で TSC 同期が CPU0 を永久に待たせていたので修正。
   - 事前確認（別件）: x86 の `preemption` ハンドラ（`kernel/src/arch/x86_64/interrupt_handler.rs:519-525`）は、非 perf ビルドで実行中タスクがないと `eoi()` の前に `return` している（ベクタ 255）。意図どおりか確認する。シングルコアの self-IPI では「届いた時点でタスクなし」が起きやすい。→ **バグだったので修正**（EOI を先に送る。別コミット）。
 - [x] `NUM_MAX_CPU` のコンパイル時設定化（3.5）。`AWKERNEL_NUM_MAX_CPU=1` で std / x86_64 がビルド・動作することを確認。`make test` を既定値と 1 の両方で通す。
-- [ ] 仕様モデル（CPU sleep/wake, スケジューラ）への影響を評価し、必要なら SPIN/TLA+ モデルを追加。
+- [x] 仕様モデル（CPU sleep/wake, スケジューラ）への影響を評価し、必要なら SPIN/TLA+ モデルを追加。→ 既存の wake_workers モデルはマルチコア（変更なし）。シングルコアの時刻管理（T1/T2/T3、キック抑止、ディスパッチ点アーム、アトミック待機）の SPIN モデルを `specification/awkernel_async_lib/src/scheduler/timekeeper_single_cpu` に追加し、SPEC_TEST.md を更新。性質は「ブロック中の sleep の期限を取りこぼさない」「キューにタスクがあるとき RR タスクがクォンタムを超過しない」。バグを注入したモデルで違反が検出されることも確認。
 - ※ このフェーズ単体で PR にできる（M55 と独立）。レビューと `git bisect` のため、次の 3 PR に分ける:
   1. `NUM_MAX_CPU` の環境変数化（3.5）
   2. `worker_cpus()` 等への置換（挙動は変えない。`num_cpu() >= 2` の assert は維持）
@@ -413,7 +418,7 @@ QEMU `mps3-an547` で Cortex-M55 上の awkernel が起動し、シェル、slee
 - [x] CMSDK UART による早期コンソール、ヒープ初期化（TLSF）、logger。
 - [x] `awkernel_lib` arch 実装: `CPU`（常に 0）、`Interrupt`（PRIMASK）、`Barrier`（dmb/dsb/isb）、`Delay`（Phase 0 で確定した時刻源を使う。3.4）、`Mapper`（恒等）、`Dvfs`/`Power` スタブ。
 - [x] panic=abort 対応（3.3）。
-- [ ] 参考計測: 同じ構成を panic=unwind（ダミー personality）でもビルドし、abort 版とのサイズ差（`.text`, `.ARM.exidx`, `.ARM.extab`）を記録。
+- [x] 参考計測: 同じ構成を panic=unwind（ダミー personality）でもビルドし、abort 版とのサイズ差（`.text`, `.ARM.exidx`, `.ARM.extab`）を記録。→ §7.4。
 - 完了条件: QEMU で起動ログと `userland::main` の起動まで（プリエンプションなし）。
 
 ### Phase 3: 割り込み・タイマ・協調スケジューリング
@@ -423,8 +428,9 @@ QEMU `mps3-an547` で Cortex-M55 上の awkernel が起動し、シェル、slee
 - [x] `awkernel_lib::interrupt` に armv8m 用の IRQ ディスパッチを追加する。（x86 の `handle_irq(irq)` を armv8m でも使う。PREEMPT_IRQ は kernel のスタブで振り分け）既存の `handle_irqs` は `cfg(feature = "aarch64")` で、PREEMPT_IRQ を見つけると `preemption()` を直接呼ぶ（`interrupt.rs:364`）。armv8m 版は呼ばずに「プリエンプション要求」フラグ + PENDSVSET とする（Phase 3 ではフラグを立てるだけ、PendSV 側は Phase 4）。
 - [x] `run_main` の poll 前後の `interrupt::enable()` / `disable()`（`task.rs:1322-1345`）の cfg に `target_arch = "arm"` を追加する。現状は aarch64 / x86_64 限定で、足さないとタスク実行中ずっと PRIMASK=1 のままになり、T1 もプリエンプションも入らない（`no_preempt` の sleep は T2 で動いて見えるので気づきにくい）。確認: ビジーループするタスクの実行中に T1 が入ること。
 - [x] タイマドライバ（`timer::Timer`、Phase 0 で確定した時刻源）とアトミック待機（WFI）。
-- [ ] `no_preempt` 構成で async タスク・sleep・チャネル・pubsub が動くことを確認。（プリエンプションありの構成では sleep・チャネル・DAG・シェルの動作を確認済み。`test_pubsub` は panic テストを含むため panic=abort では停止する）。なお `no_preempt` は no_std のカーネルではどのアーキでもビルドできない（`kernel` が `task::preemption` を無条件に登録し、`task::run()` も `preempt::init()` を無条件に呼ぶ。main でも同じ）。M55 固有の問題ではないので別件とする。
-- [ ] T1（`timekeep()`）の最悪実行時間を計測する（多数のタスクが同時に期限切れになるケースを含む）。割り込み遅延の上限として記録し、対策の要否を判断（3.1.1）。
+- [x] `no_preempt` 構成で async タスク・sleep・チャネル・pubsub が動くことを確認。→ no_std のビルドを修正（`task::run()` の `preempt::init()` を cfg、`no_preempt` 時は `task::preemption`/`voluntary_preemption` を no-op で提供、kernel・userland に `no_preempt` feature を追加）。M55 で起動・シェル・`test_dag`（pubsub・DAG）・`test_prioritized_fifo` を確認し、`test_dag` をスモークテストに追加。CI で x86 / aarch64_virt / armv8m の `no_preempt` を clippy。（プリエンプションありの構成では sleep・チャネル・DAG・シェルの動作を確認済み。`test_pubsub` は panic テストを含むため panic=abort では停止する）。なお `no_preempt` は no_std のカーネルではどのアーキでもビルドできない（`kernel` が `task::preemption` を無条件に登録し、`task::run()` も `preempt::init()` を無条件に呼ぶ。main でも同じ）。M55 固有の問題ではないので別件とする。
+- [x] T1（`timekeep()`）の最悪実行時間を計測する（多数のタスクが同時に期限切れになるケースを含む）。割り込み遅延の上限として記録し、対策の要否を判断（3.1.1）。→ §7.2。同時に期限切れになるタスク数に比例（QEMU TCG で 1 タスクあたり約 6µs、256 タスクで約 1.5ms）。現状の対象（QEMU、デバイス割り込みは UART のみ）では「T1 の上限案」は入れない。実機で割り込み遅延の要求が出たら再検討する。
+- [x] UART 受信割り込み。→ CMSDK UART0 の RX 割り込み（QEMU では IRQ 34）を使用。`Console::has_recv_interrupt()`（既定 false）を追加し、true のコンソールでは、シェルがハンドラで ack し、受信割り込みかポーリング間隔のどちらか早い方で起床する（他アーキはポーリングのまま）。
 
 ### Phase 4: プリエンプション
 - [x] `context/armv8m.rs`（`context_switch`, `set_stack_pointer`, `set_entry_point`, `set_argument`）。
@@ -436,16 +442,16 @@ QEMU `mps3-an547` で Cortex-M55 上の awkernel が起動し、シェル、slee
 - [x] 起動時に `FPCCR.LSPEN=0`（lazy stacking 無効、`ASPEN=1` は維持）。
   - **実装時に、FPCCR を設定する箇所と PendSV ハンドラの両方に、次の趣旨のコメントを必ず入れる**:
     「現状は単純化のため lazy stacking を無効化し、例外のたびに FP/MVE レジスタを即時保存している。lazy stacking を有効化する FPU 保存の最適化は今後実施予定。有効化する場合は、PendSV で偽フレームを積む前に FP 命令を実行して元フレームの s0–s15/FPSCR/VPR を確定させる処理が必要（plan/cortex_m55.md §3.2 参照）。」
-- [ ] プリエンプション 1 回あたりのサイクル数を Phase 0 で確定したカウンタで計測し、方式 B 再検討の要否を判断。あわせて、FP を使わないタスクだけの構成でも割り込み 1 回あたりの拡張フレーム保存コストが乗ること（`context_switch` 後は FPCA=1。3.2）を計測する。
-- [x] `context_switch` の FP 保存: s16–s31 を無条件保存、FPCA は `Context` に持たせない。FPSCR は保存しない（決定。3.2）。VPR の扱いを決める。→ VPR は caller-saved として `context_switch` では保存しない（例外フレームには含まれる）。AAPCS での扱いは要再確認。FP 保持は新テスト `test_fp_preemption`（M55 と x86 で合格）で確認。
+- [x] プリエンプション 1 回あたりのサイクル数を Phase 0 で確定したカウンタで計測し、方式 B 再検討の要否を判断。あわせて、FP を使わないタスクだけの構成でも割り込み 1 回あたりの拡張フレーム保存コストが乗ること（`context_switch` 後は FPCA=1。3.2）を計測する。→ §7.3。QEMU TCG ではサイクル数を測れない（`-icount` の固定 shift ではシステムカウンタが進まず起動しない）ので、相対値と命令数で評価した。方式 A 固有の追加分（PendSV 2 回とトランポリン）はプリエンプション全体に比べて小さく、方式 B への変更は不要と判断。サイクル数と拡張フレームのコストは実機または FVP で計測する（未）。
+- [x] `context_switch` の FP 保存: s16–s31 を無条件保存、FPCA は `Context` に持たせない。FPSCR は保存しない（決定。3.2）。VPR の扱いを決める。→ VPR は caller-saved として `context_switch` では保存しない（例外フレームには含まれる）。LLVM の AAPCS の callee-saved レジスタ（`CSR_AAPCS`: r4–r11, lr, d8–d15）にも VPR は含まれず、コンパイラは関数呼び出しをまたいで VPR を保持しない。FP 保持は新テスト `test_fp_preemption`（M55 と x86 で合格）で確認。
 - [x] PSPLIM: `Context::set_stack_limit`（デフォルト no-op）の追加、`context_switch` での切り替え（PSPLIM を 0 → SP 切り替え → 新 PSPLIM）、最初のワーカスレッドの下限設定。スタックをわざとあふれさせて、タスク名つきのログで停止することを確認（3.2）。（タスク ID を表示）
 - [x] プリエンプション系テストアプリ（GEDF, PrioritizedRR 等）の QEMU 実行。
-- [ ] コンテキストスイッチ仕様モデルとの対応を確認し SPEC_TEST.md を更新。
+- [x] コンテキストスイッチ仕様モデルとの対応を確認し SPEC_TEST.md を更新。→ `context_switch` は他アーキと同じ関数呼び出し型なので、既存の TLA+ モデルの前提（関数呼び出し型の切り替え）に合う。M-profile 固有の部分（プリエンプション IRQ・PendSV・トランポリンの 2 フラグ手順と、スレッドスタック上の例外フレーム）の SPIN モデルを `specification/kernel/src/arch/armv8m/preempt` に追加し、SPEC_TEST.md を更新。性質は「元フレームが復元される」「プリエンプション要求を失わない」「PendSV が正しいサイズのフレームを捨てる」「トランポリンで永久ループしない」。
 
 ### Phase 5: 仕上げ
-- [ ] CI（check / clippy / QEMU スモークテスト）への追加。→ check / clippy と `AWKERNEL_NUM_MAX_CPU=1` の単体テストは `scripts/ci.sh` に追加済み。QEMU スモークテストは未。
-- [ ] mdbook（`awkernel/mdbook/`）にビルド・実行手順を追記。→ ビルド・実行手順は README に追記済み（他アーキと同じ場所）。mdbook の内部設計（トランポリン等）の解説は未。
-- [ ] ヒープサイズ（`BACKUP_HEAP_SIZE` 等）/ スタックサイズの arch・ボード別設定化（実機の小容量 SRAM を見据えて。`NUM_MAX_CPU` は Phase 1 で対応済み）。
+- [x] CI（check / clippy / QEMU スモークテスト）への追加。→ check / clippy と `AWKERNEL_NUM_MAX_CPU=1` の単体テストは `scripts/ci.sh` に追加済み。QEMU スモークテストは `scripts/qemu_smoke_armv8m.sh`（シェルへの入力、`no_preempt` の `test_dag`、`test_rr_dispatch_quantum`、`test_fp_preemption`）を `.github/workflows/rust.yml` から実行。
+- [x] mdbook（`awkernel/mdbook/`）にビルド・実行手順を追記。→ ビルド・実行手順は README に追記済み（他アーキと同じ場所）。mdbook に「Single CPU」「Armv8-M (Cortex-M55)」の章を追加し、「Context Switch」に Armv8-M の節を追加。
+- [x] ヒープサイズ（`BACKUP_HEAP_SIZE` 等）/ スタックサイズの arch・ボード別設定化（実機の小容量 SRAM を見据えて。`NUM_MAX_CPU` は Phase 1 で対応済み）。→ Armv8-M はボード設定（`kernel/src/arch/armv8m/config.rs`）に `BACKUP_HEAP_SIZE`・`MAX_PRIMARY_HEAP_SIZE`・`THREAD_STACK_SIZE` を置き、ブートスタックと MSP はリンカスクリプトで定義。スレッドのスタックサイズ（全アーキで 2MiB 固定だった）は `awkernel_lib::config::set_thread_stack_size()` で設定可能にした。mps3_an547 の値は変更なし（`test_fp_preemption` はスレッドスタック 4KiB でも動き、512B では STKOF で停止することを確認）。
 
 ### Phase 6: panic の unwind 対応（ARM EHABI）
 - [ ] `unwinding` クレートに ARM EHABI 対応を純 Rust で追加（upstream への PR を目指す。マージまでは fork を git 依存で使用）。
@@ -490,3 +496,63 @@ QEMU `mps3-an547` で Cortex-M55 上の awkernel が起動し、シェル、slee
 8. ~~awkernel_sync の変更~~ → **決定: ローカルの `/home/ytakano/program/rust/awkernel_sync` の `feature/armv8m` ブランチで実装**（2026-11-30 実装済み・未コミット）。`armv8m` feature を追加し、割り込み制御を PRIMASK（`mrs primask` / `cpsid i` / `cpsie i`）で実装。thumbv8m.main-none-eabihf でビルド・clippy 通過、MCS ロックが `ldaex`/`stlex`、spin hint が `yield` になることを逆アセンブルで確認。awkernel 側は開発中 `[patch]` 等でこのブランチを参照し、最終的に tier4/awkernel_sync へ PR。
 9. **レビュー反映（2026-11-30）で追加した決定**: ハンドラ内は PRIMASK=1（3.2）、PendSV は「復帰待ち」「プリエンプション要求」の 2 フラグ管理（3.2）、キックは pend のみ・初期は毎回 pend で抑止策 1 だけ入れ、抑止策 2・3 は計測後に判断（3.1.1）、T2 はアトミック待機プリミティブ（3.1.1）、FPSCR は `context_switch` で保存しない（3.2）、スタックリミットは MSPLIM を Phase 2、PSPLIM を Phase 4 で導入（3.2）。**未決**: 時刻源とワンショットタイマの割り当て（3.4、Phase 0 で確定）、T1 の上限案を入れるか（3.1.1、Phase 3 の計測後に判断）。
 10. **2 回目のレビュー反映（2026-11-30）**: RR クォンタムはディスパッチ点でアームする（3.1.1）、`timekeep()` は返り値 0 / 極小値でタイマに 0 を渡さず再実行する（3.1.1）、armv8m 用 IRQ ディスパッチと `run_main` の割り込み許可 cfg を Phase 3 に追加、偽フレームのアラインメント・スタック消費・FP 即時保存コスト・FPSCR の制約・スタブ境界でのネストの記述を修正（3.2）、`NUM_MAX_CPU` の渡し忘れガードと S1 で意味が変わるテスト（3.5）、Phase 1 を 3 PR に分割。
+
+---
+
+## 7. 計測結果（2026-11-30, QEMU 8.2.2 `mps3-an547`）
+
+QEMU TCG はサイクル精度がなく、時刻（システムカウンタ）はホストの実時間に従う。値はホストの性能と負荷に依存するので、絶対値ではなく比率・スケーリングとして読む。`-icount` は、固定 shift ではシステムカウンタが進まず起動しない（`shift=auto` は起動するが、命令数と時間の対応が一定でない）ので使わなかった。計測用の計装（呼び出し回数・所要時間のカウンタと計測アプリ）はコミットしていない。
+
+### 7.1 キックの回数と空振り（抑止策 2・3 の要否）
+
+空振り = その `timekeep()` でタスクの起床も RR の回転も起きなかったもの（タイマの再設定だけのものを含む）。
+
+| ワークロード | 抑止前 | 抑止後 |
+|---|---|---|
+| アイドル 1 秒（サービスのみ） | キック 122、pend 62（全て空振り） | 判定 61、pend 38（期限を早める再設定。必要なもの） |
+| チャネル往復 FIFO（4 組 × 2,000 往復） | 914ms、キック 16,025、T1-kick 16,016（空振り 16,012） | 224ms、pend 3 |
+| チャネル往復 RR（同上） | 1,599ms、キック 16,161、ディスパッチ点の `timekeep()` 16,059（ほぼ全て空振り） | 475ms、pend 46、ディスパッチ点 1 |
+| 16 タスクの周期 sleep × 100 回 | キック 3,284（pend 1,675） | 判定 1,630、pend 2 |
+
+- 抑止前は、チャネル往復でキックが実行時間の約 25%（FIFO）、キックとディスパッチ点の `timekeep()` が約 60%（RR）を占めた。
+- RR の回転 1 回につき約 0.7 回の pend が残る（回転後の新しいタスクのクォンタムを設定するため。必要なもの）。
+
+### 7.2 T1（`timekeep()`）の所要時間
+
+同じ時刻に期限切れになるタスク数 n を変えて、1 回の `timekeep()` で処理したハンドラ数の最大と、その所要時間を計測した。
+
+| n | 1 | 4 | 16 | 64 | 256 |
+|---|---|---|---|---|---|
+| 所要時間（µs） | 52〜102 | 83〜104 | 315〜755 | 424〜463 | 1,525〜1,599 |
+
+- 期限切れのタスク 1 つあたり約 6µs（TCG）で、n に比例する。割り込み禁止時間の上限は、同時に期限切れになるタスク数で決まる。
+- 期限切れがない T1 や、キックの T1 は 15〜30µs（TCG）。
+
+### 7.3 プリエンプションのコスト
+
+2 つの RR タスクのビジーループで、どちらのループも実行されていない時間（ギャップ）を計測した。ギャップの前後で実行中のタスクが入れ替わったものを「切り替え」、同じタスクのままのものを「割り込みのみ」とした。
+
+| | 回数（2 秒） | p50 | p90 | p99 |
+|---|---|---|---|---|
+| 切り替え（T1 → 回転要求 → PendSV → トランポリン → `preemption()` → `context_switch` → PendSV → 元フレーム） | 510 | 172µs | 209µs | 293µs |
+| 割り込みのみ（タスク 1 つ） | 4,096 | 2.3µs | 3.8µs | 17µs |
+
+- 切り替え 1 回は、素の割り込みの約 75 倍。うち T1（`timekeep()`）が約 50µs で、残りの大半は `preemption()` 内のスケジューラ処理（Rust）。
+- 方式 A 固有の追加分は、PendSV 2 回（スタブ 17 命令 + `armv8m_pendsv` 61 命令、静的な数）とトランポリン（17 命令）に、例外の出入り 2 回分。全体に比べて小さく、方式 B に変えても大きな改善は見込めないので、方式 A を維持する。
+- FP 拡張フレーム: `context_switch` 後は FPCA=1 なので、FP を使わないタスクでも以後の例外で拡張フレーム（基本フレーム 8 ワード + s0–s15, FPSCR, VPR で 26 ワード）が即時保存される。基本フレームより 1 回の出入りで 18 ワードの保存・復元が増える。ハードウェアによるスタッキングは TCG の時間にも命令数にも正しく現れないので、実機または FVP で計測する（未）。
+
+### 7.4 panic=unwind のサイズ（参考）
+
+ダミーの `rust_eh_personality`・`_Unwind_Resume`・`__aeabi_unwind_cpp_pr0/1/2` を一時的に定義し、`-C panic=unwind`（`-Zbuild-std` で core/alloc も含む）でビルドした。アンワインダ本体は含まない。
+
+| セクション | abort | unwind | 差 |
+|---|---|---|---|
+| `.text` | 697,654 | 824,080 | +126,426（+18.1%） |
+| `.rodata` | 57,936 | 60,043 | +2,107 |
+| `.ARM.extab` | 0 | 69,808 | +69,808 |
+| `.ARM.exidx` | 32 | 12,768 | +12,736（約 1,600 関数） |
+| `.data` | 34,228 | 34,228 | 0 |
+| ROM 合計（上記の和） | 789,850 | 1,000,927 | +211,077（+26.7%） |
+
+Phase 6 で、これにアンワインダと personality が加わる。小容量の実機では panic=abort を選べるようにしておく。
+
