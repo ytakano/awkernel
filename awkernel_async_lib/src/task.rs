@@ -22,10 +22,8 @@ use awkernel_lib::{
     sync::mutex::{MCSNode, Mutex},
     unwind::catch_unwind,
 };
-#[cfg(target_pointer_width = "64")]
-use core::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
-
-#[cfg(target_pointer_width = "32")]
+#[cfg(target_has_atomic = "64")]
+use core::sync::atomic::AtomicU64;
 use core::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 
 use core::task::{Context, Poll};
@@ -1335,7 +1333,7 @@ pub fn run_main() {
                 // Invoke a task.
                 catch_unwind(|| {
                     #[cfg(all(
-                        any(target_arch = "aarch64", target_arch = "x86_64"),
+                        any(target_arch = "aarch64", target_arch = "x86_64", target_arch = "arm"),
                         not(feature = "std")
                     ))]
                     {
@@ -1352,7 +1350,7 @@ pub fn run_main() {
                     perf::start_kernel();
 
                     #[cfg(all(
-                        any(target_arch = "aarch64", target_arch = "x86_64"),
+                        any(target_arch = "aarch64", target_arch = "x86_64", target_arch = "arm"),
                         not(feature = "std")
                     ))]
                     {
@@ -1599,74 +1597,50 @@ pub fn panicking() {
     }
 }
 
+/// The priority of a task: the scheduler priority (8 bits) followed by the
+/// task priority (56 bits). A greater value is a higher priority.
 pub struct PriorityInfo {
-    #[cfg(target_pointer_width = "64")]
-    pub priority: AtomicU64,
-
-    #[cfg(target_pointer_width = "32")]
-    pub priority: AtomicU32,
+    priority: AtomicPriority,
 }
 
 impl PriorityInfo {
     fn new(scheduler_priority: u8, task_priority: u64) -> Self {
         PriorityInfo {
-            #[cfg(target_pointer_width = "64")]
-            priority: AtomicU64::new(Self::combine_priority(scheduler_priority, task_priority)),
-
-            #[cfg(target_pointer_width = "32")]
-            priority: AtomicU32::new(Self::combine_priority(scheduler_priority, task_priority)),
+            priority: AtomicPriority::new(Self::combine_priority(
+                scheduler_priority,
+                task_priority,
+            )),
         }
     }
 
-    #[cfg(target_pointer_width = "64")]
     pub fn update_priority_info(&self, scheduler_priority: u8, task_priority: u64) {
-        self.priority.store(
-            Self::combine_priority(scheduler_priority, task_priority),
-            Ordering::Relaxed,
-        );
+        self.priority
+            .store(Self::combine_priority(scheduler_priority, task_priority));
     }
 
-    #[cfg(target_pointer_width = "32")]
-    pub fn update_priority_info(&self, scheduler_priority: u8, task_priority: u64) {
-        self.priority.store(
-            Self::combine_priority(scheduler_priority, task_priority),
-            Ordering::Relaxed,
-        );
+    /// Return the combined priority.
+    #[inline(always)]
+    pub fn get(&self) -> u64 {
+        self.priority.load()
     }
 
-    #[cfg(target_pointer_width = "64")]
     fn combine_priority(scheduler_priority: u8, task_priority: u64) -> u64 {
         assert!(task_priority < (1 << 56), "Task priority exceeds 56 bits");
         ((scheduler_priority as u64) << 56) | (task_priority & ((1 << 56) - 1))
-    }
-
-    #[cfg(target_pointer_width = "32")]
-    fn combine_priority(scheduler_priority: u8, task_priority: u64) -> u32 {
-        let task_priority_32 = task_priority as u32;
-        assert!(
-            task_priority_32 < (1 << 24),
-            "Task priority exceeds 24 bits for 32-bit"
-        );
-        ((scheduler_priority as u32) << 24) | (task_priority_32 & ((1 << 24) - 1))
     }
 }
 
 impl Clone for PriorityInfo {
     fn clone(&self) -> Self {
-        let value = self.priority.load(Ordering::Relaxed);
         PriorityInfo {
-            #[cfg(target_pointer_width = "64")]
-            priority: AtomicU64::new(value),
-
-            #[cfg(target_pointer_width = "32")]
-            priority: AtomicU32::new(value),
+            priority: AtomicPriority::new(self.get()),
         }
     }
 }
 
 impl PartialEq for PriorityInfo {
     fn eq(&self, other: &Self) -> bool {
-        self.priority.load(Ordering::Relaxed) == other.priority.load(Ordering::Relaxed)
+        self.get() == other.get()
     }
 }
 
@@ -1680,9 +1654,97 @@ impl PartialOrd for PriorityInfo {
 
 impl Ord for PriorityInfo {
     fn cmp(&self, other: &Self) -> core::cmp::Ordering {
-        self.priority
-            .load(Ordering::Relaxed)
-            .cmp(&other.priority.load(Ordering::Relaxed))
+        self.get().cmp(&other.get())
+    }
+}
+
+/// A 64-bit value that is read and written atomically.
+#[cfg(target_has_atomic = "64")]
+struct AtomicPriority(AtomicU64);
+
+#[cfg(target_has_atomic = "64")]
+impl AtomicPriority {
+    const fn new(value: u64) -> Self {
+        Self(AtomicU64::new(value))
+    }
+
+    #[inline(always)]
+    fn load(&self) -> u64 {
+        self.0.load(Ordering::Relaxed)
+    }
+
+    #[inline(always)]
+    fn store(&self, value: u64) {
+        self.0.store(value, Ordering::Relaxed);
+    }
+}
+
+/// A 64-bit value that is read and written atomically, for targets without
+/// 64-bit atomics (e.g. RV32 and Armv8-M). It is a sequence lock.
+///
+/// A writer runs with interrupts disabled, so that a reader in an interrupt
+/// handler on the same CPU never waits for the writer forever.
+#[cfg(not(target_has_atomic = "64"))]
+struct AtomicPriority {
+    /// Odd while a writer is updating the value.
+    seq: AtomicU32,
+    hi: AtomicU32,
+    lo: AtomicU32,
+}
+
+#[cfg(not(target_has_atomic = "64"))]
+impl AtomicPriority {
+    const fn new(value: u64) -> Self {
+        Self {
+            seq: AtomicU32::new(0),
+            hi: AtomicU32::new((value >> 32) as u32),
+            lo: AtomicU32::new(value as u32),
+        }
+    }
+
+    fn load(&self) -> u64 {
+        loop {
+            let seq1 = self.seq.load(Ordering::Acquire);
+            if seq1 & 1 == 0 {
+                let hi = self.hi.load(Ordering::Relaxed);
+                let lo = self.lo.load(Ordering::Relaxed);
+                core::sync::atomic::fence(Ordering::Acquire);
+
+                if self.seq.load(Ordering::Relaxed) == seq1 {
+                    return ((hi as u64) << 32) | lo as u64;
+                }
+            }
+
+            core::hint::spin_loop();
+        }
+    }
+
+    fn store(&self, value: u64) {
+        let _int_guard = awkernel_lib::interrupt::InterruptGuard::new();
+
+        let seq = loop {
+            let seq = self.seq.load(Ordering::Relaxed);
+            if seq & 1 == 0
+                && self
+                    .seq
+                    .compare_exchange_weak(
+                        seq,
+                        seq.wrapping_add(1),
+                        Ordering::Acquire,
+                        Ordering::Relaxed,
+                    )
+                    .is_ok()
+            {
+                break seq;
+            }
+
+            core::hint::spin_loop();
+        };
+
+        core::sync::atomic::fence(Ordering::Release);
+        self.hi.store((value >> 32) as u32, Ordering::Relaxed);
+        self.lo.store(value as u32, Ordering::Relaxed);
+        self.seq.store(seq.wrapping_add(2), Ordering::Release);
     }
 }
 
