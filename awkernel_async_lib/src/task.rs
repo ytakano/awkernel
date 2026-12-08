@@ -96,22 +96,6 @@ impl PartialEq for Task {
 
 impl Eq for Task {}
 
-impl PartialOrd for Task {
-    fn partial_cmp(&self, other: &Self) -> Option<core::cmp::Ordering> {
-        Some(self.cmp(other))
-    }
-}
-
-impl Ord for Task {
-    fn cmp(&self, other: &Self) -> core::cmp::Ordering {
-        // Higher (larger) priority is greater.
-        match self.priority.cmp(&other.priority) {
-            core::cmp::Ordering::Equal => self.id.cmp(&other.id),
-            ord => ord,
-        }
-    }
-}
-
 unsafe impl Sync for Task {}
 unsafe impl Send for Task {}
 
