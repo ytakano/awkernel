@@ -3,7 +3,7 @@
 use super::{take_head_if, ConditionalNext, Scheduler, SchedulerType, Task};
 use crate::{
     scheduler::{
-        get_priority, peek_next_task_priority, request_preemption, send_preemption_request,
+        get_priority, peek_next_task_priority, request_preemption, send_preemption_request, Claim,
         GLOBAL_WAKE_GET_MUTEX,
     },
     task::{get_current_task, get_task, set_current_task, PriorityValue, State, NUM_TASK_IN_QUEUE},
@@ -71,7 +71,7 @@ impl Scheduler for PrioritizedRRScheduler {
         // NOTE(atsushi421): Currently, preemption is requested regardless of the number of idle CPUs.
         // While this implementation easily prevents priority inversion, it may also cause unnecessary preemption.
         // Therefore, a more sophisticated implementation will be considered in the future.
-        request_preemption(&mut state, &task, 0..num_cpu());
+        request_preemption(&mut state, &task, None, 0..num_cpu());
 
         // Every enqueue goes through this function, including the re-wakes
         // that bypass `ArcWake::wake`, so notify the primary CPU here to
@@ -102,9 +102,6 @@ impl Scheduler for PrioritizedRRScheduler {
                     continue;
                 }
 
-                if task_info.state == State::Preempted {
-                    task_info.need_preemption = false;
-                }
                 task_info.state = State::Running;
 
                 // Start the time quantum before the task becomes
@@ -174,6 +171,9 @@ impl PrioritizedRRScheduler {
     /// overtaken by another CPU that takes the head of the run queues
     /// first, and then the rotation has to be requested again.
     ///
+    /// Returns `None` if `task_id` is no longer in the task table, i.e. the
+    /// task has finished. There is no time quantum to wait for then.
+    ///
     /// This function must be called on the primary CPU. Clustered tasks are
     /// not visible from there. They have a higher priority than every
     /// PrioritizedRR task, so their own wake requests the preemption.
@@ -207,15 +207,25 @@ impl PrioritizedRRScheduler {
 
         match peek_next_task_priority(&state) {
             Some(head) if head >= current_priority => {
-                let claim = &mut state.claim[cpu_id];
-                *claim = Some(claim.map_or(head, |claimed| claimed.max(head)));
-                send_preemption_request(cpu_id, task_id);
+                // The claim of this CPU gets the higher priority of the two.
+                // The task that made the claim stays recorded, so that it
+                // requests a preemption again if it loses the claim later.
+                match &mut state.claim[cpu_id] {
+                    Some(claim) => claim.priority = claim.priority.max(head),
+                    claim => {
+                        *claim = Some(Claim {
+                            priority: head,
+                            claimant: None,
+                        })
+                    }
+                }
+                send_preemption_request(cpu_id);
             }
             _ if state.claim[cpu_id].is_some() => {
                 // A preemption has already been requested on this CPU, but
                 // it has not been handled yet. Request it again in case the
                 // IPI was not handled.
-                send_preemption_request(cpu_id, task_id);
+                send_preemption_request(cpu_id);
             }
             _ => {
                 // There is no task to rotate with. Restart the quantum so

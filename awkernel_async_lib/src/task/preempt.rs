@@ -1,5 +1,5 @@
 use crate::{
-    scheduler::{cancel_preemption_request, get_next_task_if, rr_quantum_expired},
+    scheduler::{get_next_task_if, rr_quantum_expired, Scheduler},
     task::{get_current_task, get_task, set_current_task, Task},
 };
 use alloc::{collections::VecDeque, sync::Arc};
@@ -107,7 +107,20 @@ fn re_schedule() {
         let mut tasks = PREEMPTED_TASKS[cpu_id].lock(&mut node);
 
         while let Some(task) = tasks.pop_front() {
-            task.scheduler.wake_task(task);
+            let panicked = {
+                let mut node = MCSNode::new();
+                let info = task.info.lock(&mut node);
+                info.panicked
+            };
+
+            // As `Task::wake()` does, a panicked task goes to the scheduler
+            // of panicked tasks. The scheduler it was spawned with does not
+            // accept it anymore.
+            if panicked {
+                crate::scheduler::panicked::SCHEDULER.wake_task(task);
+            } else {
+                task.scheduler.wake_task(task);
+            }
         }
     }
 
@@ -148,8 +161,9 @@ unsafe fn do_preemption() {
 
     // If there is a running task on this CPU core, preemption will be performed.
     // Otherwise, `run_main` takes the next task from the run queues by itself.
+    // The request is left as it is: `scheduler::get_next_task()` withdraws it
+    // and takes the task that made it.
     let Some(current_task) = get_current_task(cpu_id).and_then(get_task) else {
-        cancel_preemption_request();
         return;
     };
 

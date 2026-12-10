@@ -69,9 +69,6 @@ impl Scheduler for PanickedScheduler {
                     continue;
                 }
 
-                if task_info.state == State::Preempted {
-                    task_info.need_preemption = false;
-                }
                 task_info.state = State::Running;
                 set_current_task(awkernel_lib::cpu::cpu_id(), task.id);
             }

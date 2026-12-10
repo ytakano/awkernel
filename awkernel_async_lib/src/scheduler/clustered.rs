@@ -7,7 +7,8 @@
 use super::{ConditionalNext, Scheduler, SchedulerType, Task};
 use crate::{
     scheduler::{
-        get_priority, request_preemption, start_running, ClusteredTask, GLOBAL_WAKE_GET_MUTEX,
+        get_priority, request_preemption, start_running, ClusteredKey, ClusteredTask,
+        GLOBAL_WAKE_GET_MUTEX,
     },
     task::{set_current_task, PriorityInfo, PriorityValue, State, TaskInfo, MAX_TASK_PRIORITY},
 };
@@ -71,21 +72,24 @@ impl<O: ClusteredOrdering> Scheduler for ClusteredScheduler<O> {
         // The task always goes to the run queue, so every CPU of its set can
         // take it, and the clustered task counter and `queued_cpu_mask` see
         // it.
-        {
+        let key = {
             let mut node_inner = MCSNode::new();
             let mut data = self.data.lock(&mut node_inner);
             let queue = data.get_or_insert_with(|| ReadyQueue::new(num_cpu()));
             queue
                 .push(key, cpu_set, ClusteredTask::new(task.clone()))
-                .expect("clustered scheduler: failed to push a task");
-        }
+                .expect("clustered scheduler: failed to push a task")
+        };
 
         // The victim is the busy CPU of the set whose task has the lowest
         // priority. An idle CPU in the set does not stop the request: a
         // sleeping CPU runs a queued task only after the primary CPU wakes
         // it. The cost is that the preemption can be unneeded when the idle
         // CPU would have taken the task soon.
-        request_preemption(&mut state, &task, cpu_set.iter());
+        //
+        // The key is recorded with the request, so that the victim takes
+        // this task and not another task that claimed another CPU.
+        request_preemption(&mut state, &task, Some(key), cpu_set.iter());
 
         // Every enqueue goes through this function, including the re-wakes
         // that bypass `ArcWake::wake`, so notify the primary CPU here to
@@ -122,9 +126,6 @@ impl<O: ClusteredOrdering> Scheduler for ClusteredScheduler<O> {
                     continue;
                 }
 
-                if task_info.state == State::Preempted {
-                    task_info.need_preemption = false;
-                }
                 task_info.state = State::Running;
                 set_current_task(cpu_id, task.id);
             }
@@ -161,7 +162,9 @@ impl<O: ClusteredOrdering> Scheduler for ClusteredScheduler<O> {
                 return ConditionalNext::Rejected;
             }
 
-            let Some((_, _, mut entry)) = queue.pop_for_cpu(cpu_id) else {
+            // Remove the entry by its key: this searches the queue once,
+            // and the removed entry is the one `pred` accepted.
+            let Some((_, _, mut entry)) = queue.remove(&key) else {
                 return ConditionalNext::Empty;
             };
 
@@ -184,6 +187,50 @@ impl<O: ClusteredOrdering> Scheduler for ClusteredScheduler<O> {
 
             return ConditionalNext::Taken(task);
         }
+    }
+
+    fn get_claimed_if(
+        &self,
+        key: &ClusteredKey,
+        pred: &dyn Fn(PriorityValue) -> bool,
+    ) -> ConditionalNext {
+        // See `get_next_if` for the priority of a key.
+        let priority =
+            PriorityInfo::combine_priority(self.priority, MAX_TASK_PRIORITY - key.priority.0);
+
+        if !pred(priority) {
+            return ConditionalNext::Rejected;
+        }
+
+        let mut node = MCSNode::new();
+        let mut data = self.data.lock(&mut node);
+        let Some(queue) = (*data).as_mut() else {
+            return ConditionalNext::Empty;
+        };
+
+        // A claim is made only on a CPU of the set of the task, so the
+        // calling CPU may run the entry.
+        let Some((_, cpu_set, mut entry)) = queue.remove(key) else {
+            return ConditionalNext::Empty;
+        };
+        debug_assert!(cpu_set.contains(awkernel_lib::cpu::cpu_id()));
+
+        // take() decrements the counters; entry then drops with inner == None.
+        let Some(task) = entry.take() else {
+            return ConditionalNext::Empty;
+        };
+
+        let mut node = MCSNode::new();
+        let mut task_info = task.info.lock(&mut node);
+
+        if matches!(task_info.state, State::Terminated | State::Panicked) {
+            return ConditionalNext::Empty;
+        }
+
+        start_running(&task, &mut task_info);
+        drop(task_info);
+
+        ConditionalNext::Taken(task)
     }
 
     fn scheduler_name(&self) -> SchedulerType {

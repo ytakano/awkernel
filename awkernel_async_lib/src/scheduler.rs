@@ -152,8 +152,8 @@ pub(crate) const PREEMPTION_ENABLED: bool = cfg!(not(feature = "no_preempt"));
 
 /// The state shared by `wake_task` and `get_next` of all schedulers.
 pub(crate) struct SchedState {
-    /// `claim[cpu]` is the highest priority among the tasks for which a
-    /// preemption was requested on `cpu` and not handled yet.
+    /// `claim[cpu]` is the request of the highest priority among the
+    /// preemption requests made on `cpu` and not handled yet.
     ///
     /// A woken task always goes to its run queue, and the preemption IPI
     /// only tells the CPU to examine the run queues again. The claim makes
@@ -162,21 +162,69 @@ pub(crate) struct SchedState {
     ///
     /// A claim is cleared when the CPU chooses its task again with
     /// `GLOBAL_WAKE_GET_MUTEX` held, i.e. in `get_next_task()` and
-    /// `get_next_task_if()`. The CPU then examines the whole run queues and
-    /// not the task that made the claim, so a claim can be stale (another
-    /// CPU took that task first) without a task being missed.
-    claim: [Option<PriorityValue>; NUM_MAX_CPU],
+    /// `get_next_task_if()`. A claim can be stale: another CPU may have
+    /// taken the task that made it. The CPU then examines the whole run
+    /// queues, so no task is missed.
+    ///
+    /// A claim remains while the CPU runs no task. Nothing reads it then,
+    /// and `get_next_task()` handles it before the CPU runs a task again.
+    claim: [Option<Claim>; NUM_MAX_CPU],
+}
+
+/// The key of an entry of the run queue of a clustered scheduler:
+/// `(ordering_time, wake_time)` and the sequence number given by the queue.
+pub(crate) type ClusteredKey = affinity_btree_queue::PriorityKey<(u64, u64)>;
+
+/// A preemption request that a CPU has not handled yet.
+struct Claim {
+    /// The priority of the task for which the preemption was requested.
+    priority: PriorityValue,
+
+    /// The task that made the claim. `None` if the claim was made by the
+    /// tick of the PrioritizedRR scheduler, which requests a preemption for
+    /// the head of the run queues and not for a particular task.
+    claimant: Option<Claimant>,
+}
+
+/// A task that made a claim.
+///
+/// A CPU holds one claim. When a task of a higher priority claims a CPU that
+/// already holds the claim of another task, that task loses its claim. This
+/// can leave it waiting although it preempts a task on another CPU: a
+/// clustered task claims a CPU of its set even if a CPU outside the set runs
+/// a task of a lower priority. A claimant that loses its claim therefore
+/// requests a preemption again.
+///
+/// The tasks of a clustered scheduler have CPU affinity, so it also matters
+/// which CPU takes which task. Suppose T1 (CPUs {1, 2}, the earlier
+/// deadline) claims CPU 1 and T2 (CPU {2}) claims CPU 2. If CPU 2 took T1,
+/// the head of the run queue for it, T2 would wait for T1 while CPU 1 keeps
+/// running a task of a lower priority. A CPU therefore takes the clustered
+/// task that claimed it, if that task is still in the run queue, before it
+/// examines the head of the run queues.
+///
+/// The other schedulers have no affinity. Every CPU sees the same head of
+/// their run queues, so a CPU takes the head and not the claimant.
+struct Claimant {
+    task: Arc<Task>,
+
+    /// The key of `task` in the run queue if it is a clustered task. A task
+    /// that is dequeued and woken again gets another key, so a stale
+    /// claimant is not found in the queue.
+    key: Option<ClusteredKey>,
 }
 
 /// For exclusion execution of `wake_task` and `get_next` across all schedulers.
 /// In order to resolve priority inversion in multiple priority-based schedulers,
 /// the decision to preempt, dequeuing, enqueuing, and updating of RUNNING must be executed exclusively.
 static GLOBAL_WAKE_GET_MUTEX: Mutex<SchedState> = Mutex::new(SchedState {
-    claim: [None; NUM_MAX_CPU],
+    claim: [const { None }; NUM_MAX_CPU],
 });
 
 /// Request a preemption for `task`, which the caller has just pushed to its
-/// run queue, if it must preempt a running task.
+/// run queue, if it must preempt a running task. `cpus` is the set of CPUs
+/// `task` may run on, and `key` is the key of `task` in the run queue if it
+/// is a clustered task.
 ///
 /// The victim is the CPU among `cpus` whose task has the lowest priority,
 /// where a CPU with a pending request counts as running a task of the
@@ -186,25 +234,65 @@ static GLOBAL_WAKE_GET_MUTEX: Mutex<SchedState> = Mutex::new(SchedState {
 /// Whichever CPU is first takes the task, and the other one finds nothing
 /// to do.
 ///
-/// `task` stays in the run queue. The victim dequeues the head of the run
-/// queues in `get_next_task_if()` if that task preempts its running task at
-/// that time.
-fn request_preemption(state: &mut SchedState, task: &Task, cpus: impl Iterator<Item = usize>) {
+/// `task` stays in the run queue. The victim dequeues it, or the head of the
+/// run queues, in `get_next_task_if()` if that task preempts its running
+/// task at that time.
+///
+/// If the request replaces the claim of another task, a preemption is
+/// requested again for that task (see [`Claimant`]).
+fn request_preemption(
+    state: &mut SchedState,
+    task: &Arc<Task>,
+    key: Option<ClusteredKey>,
+    cpus: impl Iterator<Item = usize>,
+) {
     if !PREEMPTION_ENABLED {
         return;
     }
 
+    let mut displaced = claim_victim(state, task, key, cpus);
+
+    // Each claimant has a lower priority than the task that displaced it,
+    // and a CPU holds one claim, so this loop ends within the number of the
+    // CPUs.
+    while let Some(claimant) = displaced {
+        displaced = claim_victim_of(state, claimant);
+    }
+}
+
+/// Request a preemption again for `claimant`, which has lost its claim.
+///
+/// Returns the task whose claim was replaced.
+fn claim_victim_of(state: &mut SchedState, claimant: Claimant) -> Option<Claimant> {
+    let Claimant { task, key } = claimant;
+
+    match task.cpu_set {
+        Some(cpu_set) => claim_victim(state, &task, key, cpu_set.iter()),
+        None => claim_victim(state, &task, key, 0..num_cpu()),
+    }
+}
+
+/// Choose the victim of `task` among `cpus`, and if `task` preempts it,
+/// record the claim and send the request.
+///
+/// Returns the task whose claim was replaced.
+fn claim_victim(
+    state: &mut SchedState,
+    task: &Arc<Task>,
+    key: Option<ClusteredKey>,
+    cpus: impl Iterator<Item = usize>,
+) -> Option<Claimant> {
     let priority = task.priority.value();
 
-    // (CPU ID, ID of the running task, effective priority)
-    let mut victim: Option<(usize, u32, PriorityValue)> = None;
+    // (CPU ID, effective priority)
+    let mut victim: Option<(usize, PriorityValue)> = None;
 
     for cpu_id in cpus {
         let running_id = get_task_running(cpu_id).task_id;
 
         // If the task has already been running, preempt is not required.
         if running_id == task.id {
-            return;
+            return None;
         }
 
         if running_id == 0 {
@@ -218,19 +306,17 @@ fn request_preemption(state: &mut SchedState, task: &Task, cpus: impl Iterator<I
         };
 
         let mut effective = running.priority.value();
-        if let Some(claimed) = state.claim[cpu_id] {
-            effective = effective.max(claimed);
+        if let Some(claim) = &state.claim[cpu_id] {
+            effective = effective.max(claim.priority);
         }
 
         match victim {
-            Some((_, _, lowest)) if effective >= lowest => (),
-            _ => victim = Some((cpu_id, running_id, effective)),
+            Some((_, lowest)) if effective >= lowest => (),
+            _ => victim = Some((cpu_id, effective)),
         }
     }
 
-    let Some((victim_cpu, running_id, effective)) = victim else {
-        return;
-    };
+    let (victim_cpu, effective) = victim?;
 
     // Only a strictly higher priority (scheduler priority, then task
     // priority; see `PriorityInfo`) preempts. Within a priority level the
@@ -239,16 +325,28 @@ fn request_preemption(state: &mut SchedState, task: &Task, cpus: impl Iterator<I
     // while an equal-priority task is running waits in the run queue
     // instead of displacing it. The quantum rotation is requested by
     // `PrioritizedRRScheduler::invoke_preemption_tick`.
-    if priority > effective {
-        state.claim[victim_cpu] = Some(priority);
-        send_preemption_request(victim_cpu, running_id);
+    if priority <= effective {
+        return None;
     }
+
+    let claimant = Some(Claimant {
+        task: task.clone(),
+        key,
+    });
+
+    let replaced = state.claim[victim_cpu].replace(Claim { priority, claimant });
+    send_preemption_request(victim_cpu);
+
+    replaced.and_then(|claim| claim.claimant)
 }
 
-/// Tell `cpu_id`, which runs `running_id`, to examine the run queues again.
-fn send_preemption_request(cpu_id: usize, running_id: u32) {
+/// Tell `cpu_id` to examine the run queues again.
+///
+/// `GLOBAL_WAKE_GET_MUTEX` must be held by the caller (see
+/// `set_need_preemption`).
+fn send_preemption_request(cpu_id: usize) {
     let preempt_irq = awkernel_lib::interrupt::get_preempt_irq();
-    set_need_preemption(running_id, cpu_id);
+    set_need_preemption(cpu_id);
     awkernel_lib::interrupt::send_ipi(preempt_irq, cpu_id as u32);
 }
 
@@ -288,6 +386,25 @@ pub(crate) trait Scheduler {
     /// [`ConditionalNext::Empty`].
     fn get_next_if(&self, pred: &dyn Fn(PriorityValue) -> bool) -> ConditionalNext;
 
+    /// Dequeue the entry `key` of the run queue, which made a claim on the
+    /// calling CPU (see [`Claimant`]), but only if `pred` accepts its
+    /// priority. As `get_next()` does, the dequeued task is marked as
+    /// running on the calling CPU.
+    ///
+    /// Returns [`ConditionalNext::Empty`] if the entry is no longer in the
+    /// run queue, or if its task has finished. `pred` can be called for an
+    /// entry that is no longer in the run queue.
+    ///
+    /// Only clustered schedulers make such a claim, and they must override
+    /// this.
+    fn get_claimed_if(
+        &self,
+        _key: &ClusteredKey,
+        _pred: &dyn Fn(PriorityValue) -> bool,
+    ) -> ConditionalNext {
+        ConditionalNext::Empty
+    }
+
     /// Get the scheduler name.
     fn scheduler_name(&self) -> SchedulerType;
 
@@ -318,9 +435,21 @@ pub(crate) fn get_next_task() -> Option<Arc<Task>> {
     let mut node = MCSNode::new();
     let mut state = GLOBAL_WAKE_GET_MUTEX.lock(&mut node);
 
-    // This CPU takes the best task of the run queues now, so a preemption
-    // requested on it has nothing left to do.
-    withdraw_preemption_request(&mut state, awkernel_lib::cpu::cpu_id());
+    // This CPU chooses its task now, so a preemption requested on it has
+    // nothing left to do. The task that claimed this CPU is taken first
+    // (see `Claimant`).
+    let claim = withdraw_preemption_request(&mut state, awkernel_lib::cpu::cpu_id());
+
+    if let Some(Claimant {
+        task,
+        key: Some(key),
+    }) = claim.and_then(|claim| claim.claimant)
+    {
+        let scheduler = get_scheduler(&task.scheduler_name());
+        if let ConditionalNext::Taken(task) = scheduler.get_claimed_if(&key, &|_| true) {
+            return Some(task);
+        }
+    }
 
     let num_clustered_tasks = crate::task::NUM_CLUSTERED_TASKS_IN_QUEUE.load(Ordering::Relaxed);
 
@@ -349,12 +478,12 @@ pub(crate) fn get_next_task() -> Option<Arc<Task>> {
 }
 
 /// The result of [`Scheduler::get_next_if`].
-#[cfg_attr(feature = "no_preempt", allow(dead_code))]
 pub(crate) enum ConditionalNext {
     /// The run queue has no executable task.
     Empty,
 
     /// The head of the run queue was rejected and is left in the queue.
+    #[cfg_attr(feature = "no_preempt", allow(dead_code))]
     Rejected,
 
     /// The head of the run queue was accepted and dequeued.
@@ -362,28 +491,22 @@ pub(crate) enum ConditionalNext {
 }
 
 /// Withdraw the preemption request on `cpu_id`, which chooses its task
-/// again with `GLOBAL_WAKE_GET_MUTEX` held.
-fn withdraw_preemption_request(state: &mut SchedState, cpu_id: usize) {
-    state.claim[cpu_id] = None;
+/// again with `GLOBAL_WAKE_GET_MUTEX` held. Returns the claim on `cpu_id`.
+fn withdraw_preemption_request(state: &mut SchedState, cpu_id: usize) -> Option<Claim> {
     clear_preemption_request(cpu_id);
-}
-
-/// Withdraw the preemption request on the calling CPU without taking a task.
-#[cfg(not(feature = "no_preempt"))]
-pub(crate) fn cancel_preemption_request() {
-    let mut node = MCSNode::new();
-    let mut state = GLOBAL_WAKE_GET_MUTEX.lock(&mut node);
-    withdraw_preemption_request(&mut state, awkernel_lib::cpu::cpu_id());
+    state.claim[cpu_id].take()
 }
 
 /// Dequeue the next executable task for the calling CPU only if `pred`
 /// accepts its priority. This handles a preemption request on the calling
 /// CPU, and the request is withdrawn.
 ///
-/// This examines the head of the run queues in the order of the priorities
-/// of the schedulers, except that panicked tasks are never taken. If `pred`
-/// rejects it, the run queues are left untouched, so the task keeps its
-/// position in the queue, and `None` is returned.
+/// The task that claimed the calling CPU is examined first if it is a
+/// clustered task (see [`Claimant`]). If it is no longer in the run queue,
+/// or `pred` rejects it, the head of the run queues is examined in the order
+/// of the priorities of the schedulers, except that panicked tasks are never
+/// taken. If `pred` rejects the head too, the run queues are left untouched,
+/// so the task keeps its position in the queue, and `None` is returned.
 ///
 /// The dequeued task is marked as running on the calling CPU, and its time
 /// quantum is started, before `GLOBAL_WAKE_GET_MUTEX` is released.
@@ -395,17 +518,59 @@ pub(crate) fn get_next_task_if(pred: impl Fn(PriorityValue) -> bool) -> Option<A
     let mut node = MCSNode::new();
     let mut state = GLOBAL_WAKE_GET_MUTEX.lock(&mut node);
 
-    withdraw_preemption_request(&mut state, awkernel_lib::cpu::cpu_id());
+    let claim = withdraw_preemption_request(&mut state, awkernel_lib::cpu::cpu_id());
 
-    for scheduler_type in &PRIORITY_LIST {
-        match get_scheduler(scheduler_type).get_next_if(&pred) {
+    let mut rejected = None;
+
+    if let Some(Claimant {
+        task,
+        key: Some(key),
+    }) = claim.and_then(|claim| claim.claimant)
+    {
+        let scheduler = get_scheduler(&task.scheduler_name());
+        match scheduler.get_claimed_if(&key, &pred) {
             ConditionalNext::Empty => (),
-            ConditionalNext::Rejected => return None,
+            ConditionalNext::Rejected => {
+                rejected = Some(Claimant {
+                    task,
+                    key: Some(key),
+                })
+            }
             ConditionalNext::Taken(task) => return Some(task),
         }
     }
 
-    None
+    // As in `get_next_task()`, the run queues of the clustered schedulers
+    // are examined only if a clustered task is queued.
+    let first = if crate::task::NUM_CLUSTERED_TASKS_IN_QUEUE.load(Ordering::Relaxed) > 0 {
+        0
+    } else {
+        get_num_clustered_schedulers()
+    };
+
+    let mut next = None;
+
+    for scheduler_type in &PRIORITY_LIST[first..] {
+        match get_scheduler(scheduler_type).get_next_if(&pred) {
+            ConditionalNext::Empty => (),
+            ConditionalNext::Rejected => break,
+            ConditionalNext::Taken(task) => {
+                next = Some(task);
+                break;
+            }
+        }
+    }
+
+    // The claimant does not preempt the task that this CPU runs now, and it
+    // has lost its claim. Another CPU of its set may run a task of a lower
+    // priority, so request a preemption for it again. This is done after
+    // `next` is stored as the running task of this CPU.
+    let mut displaced = rejected;
+    while let Some(claimant) = displaced {
+        displaced = claim_victim_of(&mut state, claimant);
+    }
+
+    next
 }
 
 /// True if `task` is a PrioritizedRR task that has used up its time quantum.
@@ -416,7 +581,10 @@ pub(crate) fn rr_quantum_expired(task: &Task) -> bool {
 }
 
 /// Return the priority of the task that `get_next_task()` would return on
-/// the calling CPU, without dequeuing it. Panicked tasks are ignored.
+/// the primary CPU, without dequeuing it. Panicked tasks are ignored.
+///
+/// The run queues of the clustered schedulers are not examined: the primary
+/// CPU is in the CPU set of no clustered task, so it finds no task there.
 ///
 /// `GLOBAL_WAKE_GET_MUTEX` must be held by the caller, which `_state`
 /// witnesses.
@@ -430,10 +598,13 @@ fn peek_next_task_priority(_state: &SchedState) -> Option<PriorityValue> {
         false
     };
 
-    for scheduler_type in &PRIORITY_LIST {
+    for scheduler_type in &PRIORITY_LIST[get_num_clustered_schedulers()..] {
         match get_scheduler(scheduler_type).get_next_if(&record) {
             ConditionalNext::Empty => (),
-            ConditionalNext::Rejected | ConditionalNext::Taken(_) => break,
+            ConditionalNext::Rejected => break,
+            ConditionalNext::Taken(_) => {
+                unreachable!("a predicate that rejects every priority dequeued a task")
+            }
         }
     }
 
@@ -449,9 +620,6 @@ fn peek_next_task_priority(_state: &SchedState) -> Option<PriorityValue> {
 /// task has become visible as the running task. A stale time would let the
 /// PrioritizedRR quantum rotate the task out before it runs.
 fn start_running(task: &Task, task_info: &mut TaskInfo) {
-    if task_info.state == State::Preempted {
-        task_info.need_preemption = false;
-    }
     task_info.state = State::Running;
     task_info.update_last_executed();
     set_current_task(awkernel_lib::cpu::cpu_id(), task.id);

@@ -64,7 +64,7 @@ impl Scheduler for PrioritizedFIFOScheduler {
         // NOTE(atsushi421): Currently, preemption is requested regardless of the number of idle CPUs.
         // While this implementation easily prevents priority inversion, it may also cause unnecessary preemption.
         // Therefore, a more sophisticated implementation will be considered in the future.
-        request_preemption(&mut state, &task, 0..num_cpu());
+        request_preemption(&mut state, &task, None, 0..num_cpu());
 
         // Every enqueue goes through this function, including the re-wakes
         // that bypass `ArcWake::wake`, so notify the primary CPU here to
@@ -99,9 +99,6 @@ impl Scheduler for PrioritizedFIFOScheduler {
                     continue;
                 }
 
-                if task_info.state == State::Preempted {
-                    task_info.need_preemption = false;
-                }
                 task_info.state = State::Running;
                 set_current_task(awkernel_lib::cpu::cpu_id(), task.task.id);
             }

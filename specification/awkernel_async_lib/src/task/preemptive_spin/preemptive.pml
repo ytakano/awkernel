@@ -9,6 +9,15 @@
 #include "future_mock.pml"
 #include "utility.pml"
 
+// AFFINITY_PATTERN chooses the CPU affinity of the clustered tasks. 0 means that there is no clustered task.
+#ifndef AFFINITY_PATTERN
+#define AFFINITY_PATTERN 0
+#endif
+
+#if AFFINITY_PATTERN > 0
+#include "clustered.pml"
+#else
+
 inline set_need_preemption(tid,task) {
 	lock(tid,lock_info[task]);
 	tasks[task].need_preemption = true;
@@ -93,6 +102,8 @@ inline wake_task(tid,task) {
 	}
 }
 
+#endif// AFFINITY_PATTERN > 0
+
 /* awkernel_async_lib::task::ArcWake::wake()*/ 
 inline wake(tid,task) {
 	waking[task]++;
@@ -125,6 +136,8 @@ inline wake(tid,task) {
 	:: else -> assert(false)
 	fi
 }
+
+#if AFFINITY_PATTERN == 0
 
 /* awkernel_async_lib::scheduler::fifo::PrioritizedFIFOScheduler::get_next()*/ 
 inline get_next_each_scheduler(tid,ret,sched_type) {
@@ -245,6 +258,8 @@ inline scheduler_get_next(tid,ret) {
 	}
 	unlock(tid,lock_global_wake_get_mutex);
 }
+
+#endif// AFFINITY_PATTERN == 0
 
 /* awkernel_async_lib::task::preempt::get_next_task()*/ 
 inline preempt_get_next(tid,ret) {
@@ -379,6 +394,9 @@ proctype interrupt_handler(byte tid) provided (workers[tid].executing_in != - 1)
 		:: else
 		fi
 		
+#if AFFINITY_PATTERN > 0
+		get_next_task_if(tid,hp_task,cur_task);
+#else
 		/* awkernel_async_lib::scheduler::get_next_task_if() */
 		// The head of the run queues is dequeued only if it preempts the running task.
 		lock(tid,lock_global_wake_get_mutex);
@@ -396,6 +414,7 @@ proctype interrupt_handler(byte tid) provided (workers[tid].executing_in != - 1)
 			fi
 		}
 		unlock(tid,lock_global_wake_get_mutex);
+#endif
 		
 		if
 		:: hp_task == - 1 -> goto finish

@@ -7,6 +7,7 @@ It verifies that priority inversion does not occur, neither within a scheduler n
 
 - [awkernel_async_lib/src/scheduler.rs](../../../../../awkernel_async_lib/src/scheduler.rs)
 - [awkernel_async_lib/src/scheduler/prioritized_fifo.rs](../../../../../awkernel_async_lib/src/scheduler/prioritized_fifo.rs)
+- [awkernel_async_lib/src/scheduler/clustered.rs](../../../../../awkernel_async_lib/src/scheduler/clustered.rs)
 - [awkernel_async_lib/src/task/preempt.rs](../../../../../awkernel_async_lib/src/task/preempt.rs)
 - [awkernel_async_lib/src/task.rs](../../../../../awkernel_async_lib/src/task.rs)
 
@@ -41,6 +42,29 @@ The lower the value of a scheduler type, the higher the priority.
 | 2 | 0 | 0 | 1 | 1 |
 | 3 | 0 | 1 | 1 | 1 |
 
+### CPU Affinity
+
+`AFFINITY_PATTERN` chooses whether the clustered schedulers are modeled, and the CPUs on which each task may run.
+The default is 0.
+
+- If `AFFINITY_PATTERN` is 0, no task has CPU affinity. The model is the one described above, and [clustered.pml](./clustered.pml) is not used.
+- Otherwise, scheduler type 0 is a clustered scheduler (`ClusteredScheduler` in Awkernel), and the model of [clustered.pml](./clustered.pml) is used. A task of scheduler type 0 may run only on the CPUs of the table below. The tasks of the other scheduler types may run on every CPU, whatever the table says.
+
+| AFFINITY_PATTERN | task 0 | task 1 | task 2 | task 3 |
+|---|---|---|---|---|
+| 1 | 0, 1 | 0, 1 | 0, 1 | 0, 1 |
+| 2 | 0, 1 | 1 | 1 | 0 |
+| 3 | 0 | 0, 1 | 1 | 0 |
+
+With CPU affinity, the head of a run queue differs from CPU to CPU, so it matters which CPU takes which task.
+Therefore, a claim records its claimant, that is, the task that made the claim (`Claimant` in Awkernel).
+
+- `claim_victim` chooses the victim among the CPUs on which the woken task may run. `claim[cpu]` is the claimant, and `claim_queued[cpu]` tells whether the claimant is still in its run queue.
+- If a claim replaces another claim, the claimant of the replaced claim is displaced, and `request_preemption` makes a claim for it again. This applies to the tasks of every scheduler type: a task without affinity is displaced by a clustered task that may run only on that CPU.
+- A CPU takes the claimant of its claim before the head of the run queues, if the claimant is a clustered task (`get_claimed`, `get_claimed_if` in Awkernel). This applies to both `scheduler_get_next` and `interrupt_handler`.
+- If `interrupt_handler` does not take the clustered claimant because it does not preempt the running task, a claim is made for the claimant again.
+- When a task is taken out of its run queue, the claims of the task are invalidated (`invalidate_claims`), so that no CPU takes it twice.
+
 ### Scenario
 
 There are two CPUs and four tasks, and the smaller the task index, the higher the priority.
@@ -56,7 +80,10 @@ The scenario could cause the priority inversion presented in [this comment](http
 
 - Every scheduler type uses the same algorithm (`PrioritizedFIFOScheduler`).
 - Priorities are compared by the task index (`TaskInfo.id`) instead of `combine_priority`. This is sound because a task with a larger index is never assigned to a scheduler type of a higher priority.
-- The following are not modeled: the time quantum of `PrioritizedRRScheduler`, CPU affinity of the clustered schedulers, voluntary preemption, failure of creating a worker thread, and panic of a task.
+- The following are not modeled: the time quantum of `PrioritizedRRScheduler`, voluntary preemption, failure of creating a worker thread, and panic of a task.
+- If `AFFINITY_PATTERN` is 0, the claimant of a claim is not modeled. Without affinity, every CPU sees the same head of the run queues, so it does not matter which CPU takes which task.
+- If `AFFINITY_PATTERN` is 0, `need_preemption` of a task is kept in the model, but Awkernel no longer has it. It is only written, and no property refers to it.
+- The run queue of the clustered scheduler is ordered by the task index, as the other run queues are. In Awkernel, it is ordered by the deadline or the laxity.
 
 ## Subjects to be Verified
 
@@ -70,6 +97,13 @@ The stable state below means that no task is within the waking processing (`waki
 | 4 | `runnable_is_queued` | safety | A task which is `Runnable` or `Preempted` and is not within the waking processing is in its run queue. No CPU holds such a task where the other CPUs cannot take it, and a task whose preemption is not performed is never taken out of the run queue. |
 | 5 | `claim_implies_ipi` | safety | If a CPU has a claim, the IPI to the CPU is pending or being handled, or the CPU runs no task. A claim never remains without the CPU examining the run queues again. |
 
+If `AFFINITY_PATTERN` is not 0, the properties are as follows.
+
+- `ensure_priority` takes CPU affinity into account for `AFFINITY_PATTERN` 2 and 3: in the stable state, if both CPUs run tasks, no CPU runs a task of a lower priority than a task which is `Runnable` or `Preempted` and may run on the CPU.
+- `no_stranded_task` is added as property 6 (safety). In the stable state, if both CPUs run tasks, task 0 or 1 does not wait for a CPU that runs a task of a higher priority, while that task may run on the other CPU and the other CPU runs a task of a lower priority than the waiting task. It is defined only for `AFFINITY_PATTERN` 2 and 3 with `SCHED_TYPE_PATTERN=0` (see [Limitation](#limitation)), and it is what detects a CPU that does not take the claimant of its claim (see [Mutation Tests](#mutation-tests)).
+- `safety` is the conjunction of all the safety properties (3, 4, 5, and 6 if defined), which are verified in one run to save time. Each of them can still be verified alone by its name.
+- The safety properties are written as never claims instead of LTL formulas, because the LTL translator of Spin does not accept formulas of this size.
+
 The properties are defined in [ltl.pml](./ltl.pml), and the variables only for the verification are defined in [for_verification.pml](./for_verification.pml).
 
 ## How to Verify
@@ -78,28 +112,36 @@ The properties are defined in [ltl.pml](./ltl.pml), and the variables only for t
 $ bash verify_all.bash
 ```
 
-This verifies every property for every `SCHED_TYPE_PATTERN`, 20 cases in total.
+This verifies every property for every pair of `AFFINITY_PATTERN` and `SCHED_TYPE_PATTERN`, 56 cases in total: 5 properties for each of the 4 configurations without affinity, and `safety`, `eventually_prerequisites` and `eventually_terminate` for each of the 12 configurations with affinity.
+The cases run one by one, and it takes about 21 hours in total.
 A case is verified as follows.
 
 ```
-$ spin -DSCHED_TYPE_PATTERN=0 -a preemptive.pml
+$ spin -DAFFINITY_PATTERN=0 -DSCHED_TYPE_PATTERN=0 -a preemptive.pml
 $ gcc -O3 -DCOLLAPSE -DVECTORSZ=5000 -DNFAIR=3 -o pan pan.c
 $ ./pan -a -n -m30000 -N runnable_is_queued
 ```
 
-A case requires up to 26 GB of memory.
+A case requires up to 42 GB of memory.
 To prevent the verification from exhausting the memory, add `-DMEMLIM=<MB>` to the options of `gcc`, which makes `pan` stop at the limit.
+`verify_all.bash` does it if the environment variable `MEMLIM` is set, and reports a case that stops at the limit as failed, because `pan` prints `errors: 0` for it too.
+
+```
+$ MEMLIM=48000 bash verify_all.bash
+```
 
 If an error is found, the counterexample is shown as follows.
 
 ```
-$ spin -t -DSCHED_TYPE_PATTERN=0 preemptive.pml
+$ spin -t -DAFFINITY_PATTERN=0 -DSCHED_TYPE_PATTERN=0 preemptive.pml
 ```
 
 ## Result
 
-Every property holds for every `SCHED_TYPE_PATTERN`.
-Spin Version 6.5.2 was used, and `pan` was compiled with `-DMEMLIM=48000` in addition to the options above.
+Every property holds for every pair of `AFFINITY_PATTERN` and `SCHED_TYPE_PATTERN`.
+Spin Version 6.5.2 was used, and `pan` was compiled with `-DMEMLIM` (48000 at most) in addition to the options above.
+
+### Without CPU affinity (`AFFINITY_PATTERN=0`)
 
 | SCHED_TYPE_PATTERN | LTL | errors | states stored | memory (MB) | time (s) |
 |---|---|---|---|---|---|
@@ -157,6 +199,60 @@ pan: elapsed time 623 seconds
 pan: rate 282200.86 states/second
 ```
 
+### With CPU affinity
+
+| AFFINITY_PATTERN | SCHED_TYPE_PATTERN | LTL | errors | states stored | memory (MB) | time (s) |
+|---|---|---|---|---|---|---|
+| 1 | 0 | `safety` | 0 | 2.248e+08 | 17597 | 922 |
+| 1 | 0 | `eventually_prerequisites` | 0 | 4.029e+08 | 37100 | 4600 |
+| 1 | 0 | `eventually_terminate` | 0 | 2.167e+08 | 17053 | 1900 |
+| 1 | 1 | `safety` | 0 | 2.379e+08 | 18452 | 979 |
+| 1 | 1 | `eventually_prerequisites` | 0 | 4.255e+08 | 38570 | 3250 |
+| 1 | 1 | `eventually_terminate` | 0 | 2.298e+08 | 17907 | 2000 |
+| 1 | 2 | `safety` | 0 | 2.457e+08 | 18962 | 1000 |
+| 1 | 2 | `eventually_prerequisites` | 0 | 4.405e+08 | 39549 | 3380 |
+| 1 | 2 | `eventually_terminate` | 0 | 2.377e+08 | 18426 | 2060 |
+| 1 | 3 | `safety` | 0 | 2.657e+08 | 20267 | 1080 |
+| 1 | 3 | `eventually_prerequisites` | 0 | 4.763e+08 | 41860 | 3640 |
+| 1 | 3 | `eventually_terminate` | 0 | 2.569e+08 | 19680 | 2230 |
+| 2 | 0 | `safety` | 0 | 5.206e+06 | 459 | 19 |
+| 2 | 0 | `eventually_prerequisites` | 0 | 8.675e+06 | 671 | 65 |
+| 2 | 0 | `eventually_terminate` | 0 | 5.083e+06 | 452 | 45 |
+| 2 | 1 | `safety` | 0 | 1.672e+07 | 1220 | 69 |
+| 2 | 1 | `eventually_prerequisites` | 0 | 2.793e+07 | 2419 | 240 |
+| 2 | 1 | `eventually_terminate` | 0 | 1.621e+07 | 1188 | 175 |
+| 2 | 2 | `safety` | 0 | 1.629e+08 | 13281 | 693 |
+| 2 | 2 | `eventually_prerequisites` | 0 | 2.920e+08 | 21549 | 2300 |
+| 2 | 2 | `eventually_terminate` | 0 | 1.578e+08 | 12948 | 1420 |
+| 2 | 3 | `safety` | 0 | 2.657e+08 | 20267 | 1120 |
+| 2 | 3 | `eventually_prerequisites` | 0 | 4.763e+08 | 41860 | 3800 |
+| 2 | 3 | `eventually_terminate` | 0 | 2.569e+08 | 19680 | 2350 |
+| 3 | 0 | `safety` | 0 | 1.398e+07 | 1017 | 74 |
+| 3 | 0 | `eventually_prerequisites` | 0 | 2.497e+07 | 2190 | 218 |
+| 3 | 0 | `eventually_terminate` | 0 | 1.370e+07 | 1000 | 141 |
+| 3 | 1 | `safety` | 0 | 3.372e+07 | 2384 | 146 |
+| 3 | 1 | `eventually_prerequisites` | 0 | 6.000e+07 | 4565 | 468 |
+| 3 | 1 | `eventually_terminate` | 0 | 3.273e+07 | 2817 | 303 |
+| 3 | 2 | `safety` | 0 | 2.057e+08 | 16291 | 880 |
+| 3 | 2 | `eventually_prerequisites` | 0 | 3.707e+08 | 27014 | 3000 |
+| 3 | 2 | `eventually_terminate` | 0 | 1.994e+08 | 15879 | 1820 |
+| 3 | 3 | `safety` | 0 | 2.067e+08 | 16356 | 892 |
+| 3 | 3 | `eventually_prerequisites` | 0 | 3.731e+08 | 35203 | 3040 |
+| 3 | 3 | `eventually_terminate` | 0 | 2.004e+08 | 15947 | 1820 |
+
+For `AFFINITY_PATTERN=2` and `SCHED_TYPE_PATTERN=3`, the only clustered task is task 0, which may run on both CPUs, so the state space is the same as that of `AFFINITY_PATTERN=1`.
+
+## Limitation
+
+A running task is never moved to another CPU to make room for a task of a lower priority.
+Therefore, a task whose affinity is wide can occupy the only CPU on which another task may run: it makes a claim to that CPU, or that CPU takes it from the run queue when the CPU becomes idle.
+The latter task then waits, although the former could run on another CPU that runs a task of a lower priority than both.
+`ensure_priority` allows this, because the waiting task has a lower priority than the task on every CPU on which it may run.
+
+`no_stranded_task` states that this does not happen to tasks 0 and 1 in the scenario, and it is verified only for `AFFINITY_PATTERN` 2 and 3 with `SCHED_TYPE_PATTERN=0`, where the affinity leaves no choice of the CPU to the tasks that are preempted.
+It is not a property of the scheduler in general. For example, it is violated for `AFFINITY_PATTERN=2` with `SCHED_TYPE_PATTERN=1`, where task 3 may run on both CPUs.
+The same limitation exists in Awkernel.
+
 ## Mutation Tests
 
 To confirm that properties 4 and 5 detect errors, the model was broken on purpose, and a counterexample was found for each of the following.
@@ -174,3 +270,10 @@ The following mutation is not detected: no property is violated for `SCHED_TYPE_
 
 In the scenario, a claim that `scheduler_get_next` leaves is cleared by `interrupt_handler` afterwards, or remains only on a CPU that runs no task anymore.
 Therefore, the model does not verify that `scheduler_get_next` needs to clear the claim.
+
+For the model with CPU affinity, the following mutations are built into [clustered.pml](./clustered.pml), and a counterexample was found for each of them.
+
+| Option of `spin` | Mutation | Configuration | Violated property |
+|---|---|---|---|
+| `-DMUTANT_NO_CLAIMANT` | A CPU takes the head of the run queues instead of the claimant of its claim. | `AFFINITY_PATTERN=2`, `SCHED_TYPE_PATTERN=0` | `no_stranded_task` |
+| `-DMUTANT_NO_REREQUEST` | A claimant that loses its claim does not request preemption again. | `AFFINITY_PATTERN=3`, `SCHED_TYPE_PATTERN=0` | `ensure_priority` |

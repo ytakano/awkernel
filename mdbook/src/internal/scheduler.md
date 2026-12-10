@@ -12,17 +12,40 @@ pub(crate) trait Scheduler {
     /// The dequeued task is marked as running on the calling CPU.
     fn get_next(&self) -> Option<Arc<Task>>;
 
-    /// Dequeue the task at the head of the run queue, but only if `pred`
-    /// accepts it. A rejected task stays at the head of the run queue.
-    /// Unlike `get_next()`, the dequeued task is not marked as running.
+    /// Dequeue the task at the head of the run queue for the calling CPU,
+    /// but only if `pred` accepts the priority of that task. A rejected task
+    /// stays at the head of the run queue. As `get_next()` does, the
+    /// dequeued task is marked as running on the calling CPU.
     ///
     /// The check and the dequeue must be done without releasing the lock of
     /// the run queue, so that the dequeued task is the one `pred` accepted.
     ///
-    /// This is used only by `get_next_task_if()`, which runs on the primary
-    /// CPU (CPU 0). A scheduler whose tasks must never be taken that way
-    /// returns [`ConditionalNext::Empty`].
-    fn get_next_if(&self, pred: &dyn Fn(&Task) -> bool) -> ConditionalNext;
+    /// `pred` must be monotonic: if it rejects a priority, it rejects every
+    /// lower priority too. An implementation may therefore call it for a
+    /// finished task that is still at the head of the run queue.
+    ///
+    /// A scheduler whose tasks must never be taken that way returns
+    /// [`ConditionalNext::Empty`].
+    fn get_next_if(&self, pred: &dyn Fn(PriorityValue) -> bool) -> ConditionalNext;
+
+    /// Dequeue the entry `key` of the run queue, which made a claim on the
+    /// calling CPU (see [`Claimant`]), but only if `pred` accepts its
+    /// priority. As `get_next()` does, the dequeued task is marked as
+    /// running on the calling CPU.
+    ///
+    /// Returns [`ConditionalNext::Empty`] if the entry is no longer in the
+    /// run queue, or if its task has finished. `pred` can be called for an
+    /// entry that is no longer in the run queue.
+    ///
+    /// Only clustered schedulers make such a claim, and they must override
+    /// this.
+    fn get_claimed_if(
+        &self,
+        _key: &ClusteredKey,
+        _pred: &dyn Fn(PriorityValue) -> bool,
+    ) -> ConditionalNext {
+        ConditionalNext::Empty
+    }
 
     /// Get the scheduler name.
     fn scheduler_name(&self) -> SchedulerType;
@@ -98,9 +121,15 @@ The scheduler holds a single affinity-aware priority queue, [`AffinityBTreeQueue
 
 EDF defines its ordering in `edf.rs` and uses the affinity queue and preemption implementation in `clustered.rs`. `SchedulerType::EDF(relative_deadline, cpu_set)` uses `uptime + relative_deadline` for standalone tasks and delegates DAG tasks to `calculate_and_update_dag_deadline()`.
 
-The scheduler uses that same deadline for the queue key and for `PriorityInfo`, which becomes `MAX_TASK_PRIORITY - absolute_deadline`, so an earlier deadline gives a higher priority. The scheduler always pushes a woken task into the queue with its `cpu_set` as the affinity mask, so every core of the set can take it. `request_preemption()` then handles preemption. If the task is already running, the scheduler does not preempt. Otherwise, the scheduler chooses the core running the lowest-priority task among the busy cores of the set, where a core with a preemption request that it has not handled yet counts as running a task of the requested priority. If the new task has a higher priority than that, the scheduler records the request for the core and sends an IPI to it. The IPI only tells the core to examine the run queues again: its handler dequeues the task at the head of the queue for that core if that task has a higher priority than the running task at that time, and otherwise leaves the queue untouched. Against another EDF task, a higher priority means an earlier deadline. An EDF task preempts a task of a lower-priority scheduler whatever its deadline.
+The scheduler uses that same deadline for the queue key and for `PriorityInfo`, which becomes `MAX_TASK_PRIORITY - absolute_deadline`, so an earlier deadline gives a higher priority. The scheduler always pushes a woken task into the queue with its `cpu_set` as the affinity mask, so every core of the set can take it. `request_preemption()` then handles preemption. If the task is already running, the scheduler does not preempt. Otherwise, the scheduler chooses the core running the lowest-priority task among the busy cores of the set, where a core with a preemption request that it has not handled yet counts as running a task of the requested priority. If the new task has a higher priority than that, the scheduler records the request for the core and sends an IPI to it. The IPI only tells the core to examine the run queues again: its handler dequeues the task that made the request, or the task at the head of the queue for that core if the former has left the queue, if that task has a higher priority than the running task at that time, and otherwise leaves the queue untouched. Against another EDF task, a higher priority means an earlier deadline. An EDF task preempts a task of a lower-priority scheduler whatever its deadline.
 
 An idle core in the set does not stop the preemption request. A sleeping core runs a queued task only after the primary CPU wakes it, so the request is sent anyway. Whichever core is first takes the task: if the idle core takes it, the handler on the other core finds nothing to do, and no task is preempted. Otherwise the preemption can be unneeded, and the preempted task waits for the primary CPU to wake a sleeping core. If the set of the preempted task holds no idle core, the preempted task waits for its own core while the idle core stays idle.
+
+The request records the task that made it together with its key in the queue, and the core takes that task before the head of the queue. This matters because of the affinity. Suppose T1 (cores {1, 2}, the earlier deadline) requests preemption on core 1 and T2 (core {2}) requests it on core 2. If core 2 took T1, the head of the queue for it, T2 would wait for T1 while core 1 keeps running a task of a lower priority. With the recorded task, core 2 takes T2 and core 1 takes T1, whichever core handles its request first. An idle core that takes its next task by `get_next_task()` takes the recorded task first too. If the recorded task has already been taken by another core, the core takes the head of the queue.
+
+A core holds one request. When a task of a higher priority requests preemption on a core that already holds the request of another task, that task loses its request. Another core that it can use may run a task of a lower priority, so `request_preemption()` requests preemption for it again. This applies to a task of any scheduler: an EDF task requests preemption only on the cores of its set, so it can replace the request of a PrioritizedFIFO task although another core runs a task of a lower priority. The same is done when the handler finds that the recorded EDF task no longer has a higher priority than the running task.
+
+The core is chosen only by the priorities of the running tasks and the requests. Therefore, a task whose set is wide can request preemption on, or be taken by, the only core that another task can use, and that task then waits although the former could run on another core. The scheduler does not move a running task to resolve this.
 
 `get_next()` pops the earliest-deadline task whose `cpu_set` contains the calling CPU (`pop_for_cpu`), so a task is only ever dequeued by a core within its set. This guarantees CPU affinity. CPU 0 (the primary core) is always excluded from `cpu_set` when a task is spawned. The `cpu_set` is normalized at spawn time by removing CPU 0 and out-of-range bits; if this leaves the set empty (for example an empty set, or one naming only CPU 0 or out-of-range cores), the task is not rejected but falls back to all worker cores (`1..num_cpu()`) with a warning.
 
@@ -140,7 +169,7 @@ A woken task is always pushed into the run queue. The scheduler then requests pr
 
 The PrioritizedRR (Prioritized Round Robin) scheduler is implemented in [prioritized_rr.rs](https://github.com/tier4/awkernel/blob/main/awkernel_async_lib/src/scheduler/prioritized_rr.rs). This scheduler combines fixed-priority scheduling with time quantum enforcement to provide fair CPU time distribution.
 
-The scheduler maintains a `PriorityQueue<PrioritizedRRTask>` similar to PrioritizedFIFO, but adds time quantum management with a default interval of 4ms (4,000 microseconds). The scheduler provides two preemption mechanisms: `invoke_preemption_wake()` for priority-based preemption when tasks are awakened, and `invoke_preemption_tick()` for time quantum-based preemption.
+The scheduler maintains a `PriorityQueue<PrioritizedRRTask>` similar to PrioritizedFIFO, but adds time quantum management with a default interval of 4ms (4,000 microseconds). The scheduler provides two preemption mechanisms: `request_preemption()`, which is shared by all schedulers, for priority-based preemption when tasks are awakened, and `invoke_preemption_tick()` for time quantum-based preemption.
 
 The `invoke_preemption_tick()` method is called periodically on primary CPU to check if the currently running task has exceeded its time quantum. It compares the elapsed execution time against the configured interval. If the quantum is exceeded, it peeks at the next runnable task and, if its priority is at least that of the running task, requests preemption by sending an IPI. The tick dequeues nothing. `do_preemption()` on the target CPU checks the quantum of its running task by itself: once the quantum of a running PrioritizedRR task has expired, it lets the task at the head of the run queues take over on equal priority, which is the only case where equal priority preempts. This holds for a request sent by a wake path as well. If the next runnable task has a lower priority, it stays in the run queue, and the quantum of the running task is restarted, as it is when the run queues are empty. Panicked tasks are never taken that way. While a preemption requested earlier has not been handled on that CPU, the tick only sends the IPI again. The tick returns the time until the quantum expires, or the quantum itself after a request, and the primary CPU does not sleep beyond it while a task is queued.
 

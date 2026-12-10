@@ -146,7 +146,6 @@ pub struct TaskInfo {
     last_executed_time: awkernel_lib::time::Instant,
     absolute_deadline: Option<u64>,
     need_sched: bool,
-    pub(crate) need_preemption: bool,
     panicked: bool,
     pub(crate) dag_info: Option<DagInfo>,
 
@@ -314,7 +313,6 @@ impl Tasks {
                     last_executed_time: awkernel_lib::time::Instant::now(),
                     absolute_deadline: None,
                     need_sched: false,
-                    need_preemption: false,
                     panicked: false,
                     dag_info,
 
@@ -1583,17 +1581,13 @@ pub fn get_scheduler_type_by_task_id(task_id: u32) -> Option<SchedulerType> {
     })
 }
 
+/// Request a preemption on `cpu_id`.
+///
+/// This must be called with `GLOBAL_WAKE_GET_MUTEX` held, as
+/// `clear_preemption_request()` is, so that a request made after `cpu_id`
+/// chose its task is not lost.
 #[inline(always)]
-pub fn set_need_preemption(task_id: u32, cpu_id: usize) {
-    let mut node = MCSNode::new();
-    let tasks = TASKS.lock(&mut node);
-
-    if let Some(task) = tasks.id_to_task.get(&task_id) {
-        let mut node = MCSNode::new();
-        let mut info = task.info.lock(&mut node);
-        info.need_preemption = true;
-    }
-
+pub(crate) fn set_need_preemption(cpu_id: usize) {
     PREEMPTION_REQUEST[cpu_id].store(true, Ordering::Release);
 }
 
@@ -1607,29 +1601,27 @@ pub(crate) fn clear_preemption_request(cpu_id: usize) {
     PREEMPTION_REQUEST[cpu_id].store(false, Ordering::Release);
 }
 
+/// Mark the task running on the calling CPU as panicked. This is called by
+/// the panic handler before the stack is unwound.
+///
+/// No preemption is performed here. The panic can have happened with the
+/// mutex of the schedulers held, and the preemption locks that mutex, so it
+/// would deadlock on the calling CPU. The mutex is released when the stack
+/// is unwound, and the panicked task is preempted like other tasks after
+/// that.
 pub fn panicking() {
     let Some(task_id) = get_current_task(awkernel_lib::cpu::cpu_id()) else {
         return;
     };
 
-    {
+    let mut node = MCSNode::new();
+    let tasks = TASKS.lock(&mut node);
+
+    if let Some(task) = tasks.id_to_task.get(&task_id) {
         let mut node = MCSNode::new();
-        let tasks = TASKS.lock(&mut node);
-
-        if let Some(task) = tasks.id_to_task.get(&task_id) {
-            let mut node = MCSNode::new();
-            let mut info = task.info.lock(&mut node);
-            info.scheduler_type = SchedulerType::Panicked;
-            info.panicked = true;
-        } else {
-            #[allow(clippy::needless_return)]
-            return;
-        }
-    }
-
-    #[cfg(not(feature = "no_preempt"))]
-    unsafe {
-        preempt::preemption();
+        let mut info = task.info.lock(&mut node);
+        info.scheduler_type = SchedulerType::Panicked;
+        info.panicked = true;
     }
 }
 
